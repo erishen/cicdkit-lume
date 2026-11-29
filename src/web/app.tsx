@@ -26,6 +26,7 @@ import API, {
   RunLog,
   ScanCandidate,
   StageResult,
+  Visits,
   readRolePass,
   writeRolePass,
 } from './api'
@@ -372,6 +373,111 @@ function OverviewPage({ role }: { role: string }) {
 
 type Notice = { id: string; kind: 'ok' | 'err'; text: string }
 
+// 访客统计区块：仅当项目配置了 PIN + 公网域名时显示（后端 visits 返回
+// configured:true）。数据来自线上应用 /api/visits?pin=，owner-only。
+// 未配置 → 静默隐藏；配置了但上游不可用（断线）→ 红色断线横幅 + 原因。
+// 移植自上游 cicdkit Go 控制台的 VisitsBlock。
+function VisitsBlock({ project, refreshKey }: { project: Project; refreshKey: number }) {
+  const [v, setV] = useState<Visits | null>(null)
+  const [state, setState] = useState<'loading' | 'online' | 'offline' | 'error' | 'unconfigured'>('loading')
+  useEffect(() => {
+    let on = true
+    setV(null)
+    setState('loading')
+    API.projectVisits(project.id)
+      .then((d: Visits) => {
+        if (!on) return
+        if (!d || !d.configured) {
+          setState('unconfigured')
+          return
+        }
+        if (d.online === false) {
+          setV(d)
+          setState('offline')
+          return
+        }
+        setV(d)
+        setState('online')
+      })
+      .catch(() => {
+        if (on) setState('error')
+      })
+    return () => {
+      on = false
+    }
+  }, [project.id, refreshKey])
+
+  // 未配置 / 加载中：静默隐藏（不给项目卡片加噪音）
+  if (state === 'unconfigured' || state === 'loading') return null
+
+  if (state === 'error') {
+    return (
+      <div className="visits">
+        <div className="visits-head">访客统计</div>
+        <div className="visits-empty">拉取失败（网络或服务异常）</div>
+      </div>
+    )
+  }
+
+  const data = v as Visits
+  if (data.online === false) {
+    return (
+      <div className="visits">
+        <div className="visits-head">访客统计</div>
+        <div className="visits-offline" title={data.error || ''}>
+          <span className="visits-offline-dot" /> 断线：{data.url || '线上站点'} 不可访问
+        </div>
+        {data.error && <div className="visits-offline-reason">{data.error}</div>}
+      </div>
+    )
+  }
+
+  const days: Array<{ d?: string; pv?: number; uv?: number }> = ((data.days as any) || []).slice(0, 7).reverse()
+  const recent: Array<{ ip?: string; path?: string; referrer?: string; t?: string; ua?: string }> =
+    (data.recent as any) || []
+
+  return (
+    <div className="visits">
+      <div className="visits-head">访客统计</div>
+      <div className="visits-grid">
+        <span className="visits-num">
+          <b>{(data.total as number) ?? 0}</b>总访问
+        </span>
+        <span className="visits-num">
+          <b>{(data.today as number) ?? 0}</b>今日
+        </span>
+        <span className="visits-num">
+          <b>{(data.uv as number) ?? 0}</b>独立访客
+        </span>
+      </div>
+      {days.length > 0 && (
+        <div className="visits-days">
+          {days.map((d) => (
+            <span className="visits-day" key={d.d} title={`${d.d} PV ${d.pv} UV ${d.uv}`}>
+              {d.d ? d.d.slice(5) : ''}·{d.pv}
+            </span>
+          ))}
+        </div>
+      )}
+      {recent.length > 0 && (
+        <div className="visits-recent">
+          <div className="visits-recent-head">最近访客（仅本机可见）</div>
+          <ul>
+            {recent.map((r, i) => (
+              <li key={i} title={r.ua || ''}>
+                <span className="visits-ip">{r.ip || '—'}</span>
+                <span className="visits-path">{r.path || ''}</span>
+                {r.referrer && <span className="visits-ref">{r.referrer}</span>}
+                <span className="visits-time">{r.t ? r.t.slice(11, 16) : ''}</span>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+    </div>
+  )
+}
+
 function ProjectsPage({
   role,
   roleOptions,
@@ -392,6 +498,7 @@ function ProjectsPage({
   const [deploying, setDeploying] = useState<{ project: Project; action: 'deploy' | 'pipeline' } | null>(null)
   const [releaseOpen, setReleaseOpen] = useState<{ project: Project; releaseId?: string } | null>(null)
   const [openRun, setOpenRun] = useState('')
+  const [refreshKey, setRefreshKey] = useState(0)
 
   const load = useCallback(async () => {
     setLoading(true)
@@ -403,6 +510,7 @@ function ProjectsPage({
       setError(e.message || String(e))
     } finally {
       setLoading(false)
+      setRefreshKey((k) => k + 1)
     }
   }, [role])
 
@@ -649,6 +757,8 @@ function ProjectsPage({
                     </span>
                   </button>
                 )}
+
+                <VisitsBlock project={p} refreshKey={refreshKey} />
 
                 <div className="row wrap card-actions">
                   <button
