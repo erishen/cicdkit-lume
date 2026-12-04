@@ -133,12 +133,18 @@ export func project_rows() {
 
 // 历史运行/部署里也存着当初执行过的命令行（含 `--build-arg LLM_API_KEY=...`），
 // 清洗脚本要能扫到它们；这两个只给运维脚本用。
-export func run_rows() {
-  return sql_query(db(), "SELECT id, json FROM runs ORDER BY id", []);
+// 必须显式分页：lume 的 sql_query 单次最多回 200 行，超了静默截断，
+// 之前 /api/metrics 在 255 条运行时只统计到 200 条就是这个原因。
+export func run_rows(limit, offset) {
+  return sql_query(db(),
+    "SELECT id, json FROM runs ORDER BY id LIMIT " + str(int(limit)) + " OFFSET " + str(int(offset)),
+    []);
 }
 
-export func deployment_rows() {
-  return sql_query(db(), "SELECT id, json FROM deployments ORDER BY id", []);
+export func deployment_rows(limit, offset) {
+  return sql_query(db(),
+    "SELECT id, json FROM deployments ORDER BY id LIMIT " + str(int(limit)) + " OFFSET " + str(int(offset)),
+    []);
 }
 
 export func put_json(table, id, text) {

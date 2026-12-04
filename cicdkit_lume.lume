@@ -76,6 +76,7 @@ import "src/validate.lume" as validate;
 import "src/a2a.lume" as a2a;
 import "src/agent.lume" as agent;
 import "src/metrics.lume" as metrics;
+import "src/jobs.lume" as jobs;
 
 // ---------- 启动期：把库建好，必要时把 cicdkit 的历史数据搬进来 ----------
 // 只搬一次：import_legacy() 用 empty() 判空，库里已有内容就跳过。
@@ -85,6 +86,14 @@ agent.init();
 let lc_imp = store.import_legacy();
 if (get(lc_imp, "imported", false)) {
   print("legacy import: " + stringify(lc_imp));
+}
+
+// 启动对账：库里的 running/queued 只在前端轮询时才跟 runner 同步，没人看就
+// 永远停在 running（实测有 4 天/11 天前的残留）。逐条问一次 runner：
+// job 还在就保持，runner 重启后丢表的标 interrupted（jobs.sync 的既有语义）。
+let lc_rec = jobs.reconcile_active();
+if (int(get(lc_rec, "checked", 0)) > 0) {
+  print("startup reconcile: " + stringify(lc_rec));
 }
 
 func qint(req, key, def) {
@@ -549,14 +558,17 @@ get "/api/projects/:id/visits", (req) => {
 };
 
 // validate / probe 上游 GET 与 POST 等价（读操作），这里补齐 GET 形态。
+// 动作名必须和资源表 project-inspect 的 actions（validate / probe）逐字一致：
+// 之前这里传的是 "read"，access.decide() 按动作枚举精确匹配，于是这两个
+// 只读接口在开启身份绑定后 100% 403（9585f64 引入的回归）。
 get "/api/projects/:id/validate", (req) => {
-  let blocked = read_gate(req, "project-inspect", "read", "项目校验");
+  let blocked = read_gate(req, "project-inspect", "validate", "项目校验");
   if (blocked != null) { return blocked; }
   return api.project_action(str(get(req.params, "id", "")), "validate", "{}");
 };
 
 get "/api/projects/:id/probe", (req) => {
-  let blocked = read_gate(req, "project-inspect", "read", "项目探测");
+  let blocked = read_gate(req, "project-inspect", "probe", "项目探测");
   if (blocked != null) { return blocked; }
   return api.project_action(str(get(req.params, "id", "")), "probe", "{}");
 };
@@ -568,7 +580,9 @@ post "/api/projects/:id/:action", (req) => {
   // :action 路由就跳过闸门。
   let resource = "project-run";
   let act = "build";
-  if (action == "validate" or action == "probe") { resource = "project-inspect"; act = "read"; }
+  // 动作名直接透传：project-inspect 在资源表里声明的就是 validate / probe，
+  // 传成 "read" 会被 access.decide() 的动作枚举精确匹配拒掉。
+  if (action == "validate" or action == "probe") { resource = "project-inspect"; act = action; }
   let gate = abac(req, resource, act, "项目动作", "");
   if (not get(gate, "allowed", false)) { return denied(gate, "项目动作"); }
   return api.project_action(id, action, body_of(req));

@@ -9,9 +9,11 @@
 #
 # lume 是静态链接的 C 单二进制。默认从已有的 lume 镜像里取（离线可用），
 # 想换成自编版本：--build-arg LUME_BIN_IMAGE=<含 /usr/local/bin/lume 的镜像>。
+# 注意 tag 不等于二进制版本：0.14.3 里实际是 lume 0.15.0（TLS 支持），
+# 0.14.2 里是 0.14.0（无 TLS）。以 docker exec <容器> lume --version 为准。
 
 ARG NODE_IMAGE=node:24-alpine
-ARG LUME_BIN_IMAGE=lume-bin:0.14.2
+ARG LUME_BIN_IMAGE=lume-bin:0.14.3
 ARG RUNTIME_IMAGE=alpine:3.20
 
 # ---------- 阶段 1：React 控制台 ----------

@@ -195,7 +195,7 @@ job 时，控制面把该运行标成 `interrupted`，不会误判成 failed。
 | `POST /api/runs/:id/restore` | 从归档恢复运行 + 日志（需 `?role=human_admin`） |
 | `DELETE /api/runs` | 清空运行记录（需 `?role=human_admin`） |
 | `GET /api/deployments`、`DELETE /api/deployments` | 部署历史 / 清空 |
-| `GET /api/deployments/:id` | 单条部署记录（含 `run_id`、`probe` 结果） |
+| `GET /api/deployments/:id` | 单条部署记录（含 `run_id`、`probe` 结果；发布成功后控制面按 `probe.url` 探一次，记 `ok`/`fail`/`err`/`skip`） |
 | `POST /api/deployments/:id/diagnose` | 对该部署对应的运行做 AI 诊断（运行已裁掉 → 404） |
 | `GET /api/environments` | 云环境聚合：按 `ssh_host` 汇总项目 / target / 最近部署，只读 |
 | `POST /api/environments/:host/snapshot` | 对已配置主机提交固定只读快照（`docker ps` + `k3s kubectl get nodes/pods/svc/deploy,sts`；Helm 目标再由 runner 附 `helm list -A`），需任意合法角色；不接受自由命令 |
@@ -581,6 +581,14 @@ make docker-down
   只能叫 `CICD_ROLE_MAP`（叫 `CICD_ROLE_TOKENS` 会永远读不到值，看起来像"口令全没生效"）。
 - **`patch_run` 是读-改-写，没有事务**（Lume 的 SQL 护栏不开放事务，也没有进程内互斥）。
   已做的是「阶段没变化就不写库」把触发次数压到最低；单人多标签页同时盯同一运行仍有极窄的覆盖窗口。
+- **启动对账**：进程启动时把库里 `running` / `queued` 的运行各问一次 runner——job 还在就保持，
+  runner 重启后丢表的标 `interrupted`（`jobs.sync` 的既有语义），runner 不可达则维持原状不乱改。
+  之前只在前端轮询时才对账，没人看就会留下几天前的「运行中」。
+- **发布后探针在控制面进程里发 HTTP**：URL 取项目的 `probe.url`，超时取 `probe.timeout`（默认 6s，上限 15s），
+  结果只写进部署记录（`ok`/`fail`/`err`/`skip`），不改变发布结论。控制面跑在容器里，
+  配成 `127.0.0.1` 的目标探到的是容器自身，结果只能参考；没有 `probe.url` 的项目记 `skip`。
+- **`sql_query` 单次最多回 200 行**：超过会静默截断。`store.run_rows()` / `deployment_rows()` 因此
+  强制带 `LIMIT/OFFSET`，指标和历史清洗都按 200 行分页遍历；新增取数时不要再写不带 limit 的全表查询。
 - **日志读取走 runner 区间接口**：`GET /jobs/:id/log?from=…&max=…` 每次最多回 256 KiB，控制面优先用它；runner 重启丢了 job 或老运行没有 `job_id` 时，才回落到共享日志目录按整个文件读。
 - **日志超过 16 MiB 有双层兜底**：runner 把文件封顶在 `RUNNER_LOG_MAX_BYTES`（默认 16 MiB − 8 KiB）并追加一行封顶标记；
   控制面的 `read_file` 对超限文件是**抛错而非截断**，所以接口侧再用 `try()` 兜住——遇到老 runner 或人为塞进来的超大日志也返回 200，
@@ -614,8 +622,11 @@ make docker-down
 ## 版本
 
 `vendor/.vendor-stamp` 记录二进制版本与库来源。本地兄弟 checkout 存在时用它
-（本次实测配对：lume `0.14.0` + lume-core 工作树 `de7ce92`）；单独 clone 时从 GitHub
+（本机最近实测：lume `0.15.1` + lume-core 工作树 `9ecd664`）；单独 clone 时从 GitHub
 release 拉 `LUME_VERSION` / `LUME_CORE_TAG`（默认 `v0.13.1`）。
+
+注意**镜像 tag 不等于二进制版本**：`lume-bin:0.14.x` 这类 tag 只是本机构建时的标签，
+容器里实际跑什么用 `docker exec cicdkit-lume lume --version` 查，别拿 tag 当版本依据。
 
 - `vendor/lume-core/lib/*.lume` **入库**：`src/guard.lume` 按源码路径 import。
 - `vendor/lume/bin/lume` **不入库**：平台相关、体积大，首次 clone 后跑一次 `make vendor`。

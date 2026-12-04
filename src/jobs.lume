@@ -294,6 +294,11 @@ func record_success(run) {
     put(dep, "namespace", str(get(get(rd, "spec", {}), "namespace", "")));
     put(dep, "cluster", str(get(get(rd, "spec", {}), "ssh_host", "")));
   }
+  // 发布后探针（与上游 cicdkit 的 probe 阶段同形：ok/fail/err/skip）。
+  // 探测在本地执行、失败只记录不改变发布结论；控制面在容器里，
+  // 配置成 127.0.0.1 的目标探测到的是容器自身，结果仅供参考。
+  let pb = try(() => probe_after_deploy(p));
+  if (pb.err == null) { put(dep, "probe", pb.ok); }
   store.put_deployment(dep);
 
   if (p != null) {
@@ -373,4 +378,78 @@ export func tail(run_id, from) {
     truncated: get(t, "truncated", false),
     err: str(get(t, "err", "")),
   };
+}
+
+// ---------- 发布后探针 ----------
+// 与上游 cicdkit 的 probe 阶段同形：status ∈ ok / fail / err / skip。
+// 控制面直接发 HTTP（runner 不装 curl，也不需要）。探测失败只记录结果，
+// 不改变发布结论——探针是观测，不是发布成功的条件。
+
+func probe_timeout_s(p) {
+  let raw = trim(str(get(get(p, "probe", {}), "timeout", "")));
+  let num = "";
+  let i = 0;
+  while (i < len(raw)) {
+    let ch = substr(raw, i, 1);
+    if (not contains("0123456789", ch)) { break; }
+    num = num + ch;
+    i = i + 1;
+  }
+  if (len(num) == 0) { return 6; }
+  let v = int(num);
+  if (v <= 0) { return 6; }
+  if (v > 15) { return 15; }
+  return v;
+}
+
+export func probe_after_deploy(p) {
+  if (p == null) { return { status: "skip", detail: "项目配置缺失" }; }
+  let url = trim(str(get(get(p, "probe", {}), "url", "")));
+  if (len(url) == 0) { return { status: "skip", detail: "未配置 probe.url" }; }
+  let t0 = now();
+  let re = try(() => http_get(url, { timeout: probe_timeout_s(p), max_bytes: 65536, allow_private: true }));
+  let code = 0;
+  let err = "";
+  if (re.err == null) {
+    code = int(get(re.ok, "status", 0));
+    err = str(get(re.ok, "err", ""));
+  } else {
+    err = str(re.err);
+  }
+  let ms = int((now() - t0) * 1000);
+  let st = "err";
+  if (code >= 200 and code < 400) { st = "ok"; } else if (code > 0) { st = "fail"; }
+  let detail = "HTTP " + str(code);
+  if (ms > 0) { detail = detail + "，" + str(ms) + "ms"; }
+  if (len(err) > 0) { detail = detail + "；" + err; }
+  return { status: st, url: url, method: "GET", status_code: code, duration_ms: ms, detail: detail };
+}
+
+// ---------- 启动对账 ----------
+// 库里的 running/queued 只在被前端轮询时才跟 runner 同步，没人看就一直停在
+// running（实测有 4 天、11 天前的残留）。启动时逐条问一次 runner：
+// job 还在就保持；runner 重启后丢表的走 jobs.sync 既有语义标 interrupted。
+export func reconcile_active() {
+  let checked = 0;
+  let changed = 0;
+  let page = 200;
+  let offset = 0;
+  let rows = store.run_rows(page, offset);
+  while (len(rows) > 0) {
+    let i = 0;
+    while (i < len(rows)) {
+      let r = store.parse_json(get(rows[i], "json", ""), null);
+      if (r != null) {
+        let st = str(get(r, "status", ""));
+        if (st == "running" or st == "queued") {
+          checked = checked + 1;
+          let after = sync(str(get(r, "id", "")));
+          if (after != null and str(get(after, "status", "")) != st) { changed = changed + 1; }
+        }
+      }
+      i = i + 1;
+    }
+    if (len(rows) < page) { rows = []; } else { offset = offset + page; rows = store.run_rows(page, offset); }
+  }
+  return { checked: checked, changed: changed };
 }
