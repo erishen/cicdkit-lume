@@ -1,6 +1,6 @@
 // src/web/app.tsx — CICDKit 控制台（React 18 + 原生 fetch）
 //
-// 页面：总览 / 项目 / 运行 / 部署 / 云环境 / Agent(Text2SQL) / 知识库。所有数据来自同源 Lume BFF（/api/*），
+// 页面：总览 / 项目 / 访客 / 运行 / 部署 / 云环境 / Agent(Text2SQL) / 知识库 / 审计。所有数据来自同源 Lume BFF（/api/*），
 // 浏览器不持有 cicdkit 的 API Token。
 
 import React, { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react'
@@ -31,12 +31,13 @@ import API, {
   writeRolePass,
 } from './api'
 
-const ROUTES = ['overview', 'projects', 'runs', 'deployments', 'environments', 'agent', 'kb', 'audit'] as const
+const ROUTES = ['overview', 'projects', 'visits', 'runs', 'deployments', 'environments', 'agent', 'kb', 'audit'] as const
 type Route = (typeof ROUTES)[number]
 
 const NAV: Array<{ key: Route; label: string }> = [
   { key: 'overview', label: '总览' },
   { key: 'projects', label: '项目' },
+  { key: 'visits', label: '访客' },
   { key: 'runs', label: '运行' },
   { key: 'deployments', label: '部署' },
   { key: 'environments', label: '云环境' },
@@ -373,81 +374,63 @@ function OverviewPage({ role }: { role: string }) {
 
 type Notice = { id: string; kind: 'ok' | 'err'; text: string }
 
-// 访客统计区块：仅当项目配置了 PIN + 公网域名时显示（后端 visits 返回
-// configured:true）。数据来自线上应用 /api/visits?pin=，owner-only。
-// 未配置 → 静默隐藏；配置了但上游不可用（断线）→ 红色断线横幅 + 原因。
-// 移植自上游 cicdkit Go 控制台的 VisitsBlock。
-function VisitsBlock({ project, refreshKey }: { project: Project; refreshKey: number }) {
-  const [v, setV] = useState<Visits | null>(null)
-  const [state, setState] = useState<'loading' | 'online' | 'offline' | 'error' | 'unconfigured'>('loading')
-  useEffect(() => {
-    let on = true
-    setV(null)
-    setState('loading')
-    API.projectVisits(project.id)
-      .then((d: Visits) => {
-        if (!on) return
-        if (!d || !d.configured) {
-          setState('unconfigured')
-          return
-        }
-        if (d.online === false) {
-          setV(d)
-          setState('offline')
-          return
-        }
-        setV(d)
-        setState('online')
-      })
-      .catch(() => {
-        if (on) setState('error')
-      })
-    return () => {
-      on = false
-    }
-  }, [project.id, refreshKey])
+// ---------- 访客统计 ----------
+//
+// 数据来自各站点自己的 /api/visits?pin=（owner-only，PIN 门禁），控制面只做
+// 代理、不落库。三类状态：
+//   configured:false           没配公网域名/PIN → 这一页不显示该站点
+//   configured:true, online:false 站点不可达/业务错误 → 断线卡片 + 原因
+//   configured:true, online:true  正常数据（总访问/今日/UV/近 7 天/最近访客）
+// 读这个接口需要 human_admin（project-visits 资源），所以请求必须带当前角色，
+// 否则会被 403，前端会误判成「未配置」而整块消失。
 
-  // 未配置 / 加载中：静默隐藏（不给项目卡片加噪音）
-  if (state === 'unconfigured' || state === 'loading') return null
+type VisitsState = 'loading' | 'online' | 'offline' | 'error' | 'unconfigured'
 
-  if (state === 'error') {
-    return (
-      <div className="visits">
-        <div className="visits-head">访客统计</div>
-        <div className="visits-empty">拉取失败（网络或服务异常）</div>
-      </div>
-    )
+type VisitDay = { d?: string; pv?: number; uv?: number }
+type VisitHit = { ip?: string; path?: string; referrer?: string; t?: string; ua?: string }
+
+function visitDays(v: Visits): VisitDay[] {
+  return ((v.days as any) || []).slice(0, 7).reverse()
+}
+
+function visitRecent(v: Visits): VisitHit[] {
+  return (v.recent as any) || []
+}
+
+function visitDomain(v: Visits | null): string {
+  const url = (v && typeof v.url === 'string' && v.url) || ''
+  return url.replace(/^https?:\/\//, '')
+}
+
+function VisitsBody({ data, state }: { data: Visits | null; state: VisitsState }) {
+  if (state === 'loading') return <div className="visits-empty">加载中…</div>
+  if (state === 'error' || !data) {
+    return <div className="visits-empty">拉取失败（网络或服务异常），点右上角「刷新」重试</div>
   }
-
-  const data = v as Visits
   if (data.online === false) {
     return (
-      <div className="visits">
-        <div className="visits-head">访客统计</div>
+      <>
         <div className="visits-offline" title={data.error || ''}>
-          <span className="visits-offline-dot" /> 断线：{data.url || '线上站点'} 不可访问
+          <span className="visits-offline-dot" /> 断线：{visitDomain(data) || '线上站点'} 不可访问
         </div>
         {data.error && <div className="visits-offline-reason">{data.error}</div>}
-      </div>
+      </>
     )
   }
 
-  const days: Array<{ d?: string; pv?: number; uv?: number }> = ((data.days as any) || []).slice(0, 7).reverse()
-  const recent: Array<{ ip?: string; path?: string; referrer?: string; t?: string; ua?: string }> =
-    (data.recent as any) || []
-
+  const days = visitDays(data)
+  const recent = visitRecent(data)
   return (
-    <div className="visits">
-      <div className="visits-head">访客统计</div>
+    <>
       <div className="visits-grid">
         <span className="visits-num">
-          <b>{(data.total as number) ?? 0}</b>总访问
+          <b>{fmtNumber(data.total as number)}</b>总访问
         </span>
         <span className="visits-num">
-          <b>{(data.today as number) ?? 0}</b>今日
+          <b>{fmtNumber(data.today as number)}</b>今日
         </span>
         <span className="visits-num">
-          <b>{(data.uv as number) ?? 0}</b>独立访客
+          <b>{fmtNumber(data.uv as number)}</b>独立访客
         </span>
       </div>
       {days.length > 0 && (
@@ -474,6 +457,143 @@ function VisitsBlock({ project, refreshKey }: { project: Project; refreshKey: nu
           </ul>
         </div>
       )}
+    </>
+  )
+}
+
+type VisitEntry = { project: Project; data: Visits | null; state: VisitsState }
+
+function VisitsPage({ role }: { role: string }) {
+  const [entries, setEntries] = useState<VisitEntry[]>([])
+  const [allCount, setAllCount] = useState(0)
+  const [loading, setLoading] = useState(true)
+  const [error, setError] = useState('')
+
+  const load = useCallback(async () => {
+    setError('')
+    try {
+      const page = await API.listProjects(undefined, role)
+      const all = page.projects || []
+      setAllCount(all.length)
+      // 只拉已配置的站点：未配置的（大多数）不必发 9 个代理请求，既省一轮
+      // 8s 超时，也不会把按 IP 的限流额度耗光。
+      const projects = all.filter((p) => p.visits_configured)
+      const rows = await Promise.all(
+        projects.map(async (p): Promise<VisitEntry> => {
+          // 并发拉 9 个站点时会撞上每秒 20 次的 IP 限流（429 是瞬时的），
+          // 失败重试一次再判死，避免把正常站点误报成「拉取失败」。
+          for (let attempt = 0; attempt < 2; attempt++) {
+            try {
+              const v = await API.projectVisits(p.id, role)
+              const state: VisitsState = !v || !v.configured ? 'unconfigured' : v.online === false ? 'offline' : 'online'
+              return { project: p, data: v, state }
+            } catch {
+              if (attempt === 0) await new Promise((r) => setTimeout(r, 500))
+            }
+          }
+          return { project: p, data: null, state: 'error' }
+        }),
+      )
+      setEntries(rows)
+    } catch (e: any) {
+      setError(e.message || String(e))
+    } finally {
+      setLoading(false)
+    }
+  }, [role])
+
+  // project-visits 是 human_admin 资源；拿别的角色去拉只会 403，
+  // 前端再把它当成「未配置」就什么都看不到，所以先按角色短路。
+  const allowed = role === 'human_admin'
+
+  useEffect(() => {
+    if (!allowed) {
+      setEntries([])
+      setLoading(false)
+      return
+    }
+    load()
+    // 访客数据变化慢，60s 一次足够；项目数量有限（每站一次代理请求）。
+    const t = window.setInterval(load, 60000)
+    return () => window.clearInterval(t)
+  }, [load, allowed])
+
+  if (!allowed) {
+    return (
+      <div className="page">
+        <div className="page-head">
+          <div>
+            <h1>访客统计</h1>
+            <p className="muted">需要「终审」角色才能读取各站点访客数据（project-visits 资源）。</p>
+          </div>
+        </div>
+        <div className="panel"><div className="empty">在顶栏把角色切到「终审」后自动加载。</div></div>
+      </div>
+    )
+  }
+
+  if (loading && entries.length === 0) return <Spinner label="正在读取各站点访客数据…" />
+  if (error && entries.length === 0) return <ErrorBox error={error} onRetry={load} />
+
+  const shown = entries
+  const online = entries.filter((e) => e.state === 'online')
+  const sum = (key: string) =>
+    online.reduce((acc, e) => acc + Number((e.data as any)?.[key] || 0), 0)
+  const skipped = Math.max(0, allCount - shown.length)
+
+  return (
+    <div className="page">
+      <div className="page-head">
+        <div>
+          <h1>访客统计</h1>
+          <p className="muted">
+            数据来自各站点自己的 <code>/api/visits</code>（PIN 门禁）；控制面只代理，不落库。
+          </p>
+        </div>
+        <button className="btn" onClick={load} disabled={loading}>
+          {loading ? '刷新中…' : '刷新'}
+        </button>
+      </div>
+
+      <div className="stats">
+        <StatCard label="接入站点" value={fmtNumber(shown.length)} />
+        <StatCard label="总访问" value={fmtNumber(sum('total'))} />
+        <StatCard label="今日" value={fmtNumber(sum('today'))} />
+        <StatCard label="独立访客合计" value={fmtNumber(sum('uv'))} />
+      </div>
+
+      {shown.length === 0 ? (
+        <div className="panel">
+          <div className="empty">
+            还没有项目配置访客统计：在目标的 note 里写「公网域名 你的域名」，并在部署参数里带
+            <code> &lt;APP&gt;_VISIT_PIN=…</code>。
+          </div>
+        </div>
+      ) : (
+        <div className="visits-cards">
+          {shown.map((e) => (
+            <article className="card visits-card" key={e.project.id}>
+              <header className="visits-card-head">
+                <div>
+                  <h2>{e.project.name}</h2>
+                  <div className="muted small mono">{visitDomain(e.data) || '—'}</div>
+                </div>
+                <span className={e.state === 'online' ? 'chip' : 'chip warn'}>
+                  {e.state === 'online' ? '在线' : e.state === 'offline' ? '断线' : '拉取失败'}
+                </span>
+              </header>
+              <VisitsBody data={e.data} state={e.state} />
+            </article>
+          ))}
+        </div>
+      )}
+
+      {skipped > 0 && (
+        <p className="muted small">
+          另有 {skipped} 个项目未配置访客统计（目标 note 里没有「公网域名」或部署参数里没有
+          <code> &lt;APP&gt;_VISIT_PIN</code>），不在此页显示。
+        </p>
+      )}
     </div>
   )
 }
@@ -498,7 +618,6 @@ function ProjectsPage({
   const [deploying, setDeploying] = useState<{ project: Project; action: 'deploy' | 'pipeline' } | null>(null)
   const [releaseOpen, setReleaseOpen] = useState<{ project: Project; releaseId?: string } | null>(null)
   const [openRun, setOpenRun] = useState('')
-  const [refreshKey, setRefreshKey] = useState(0)
 
   const load = useCallback(async () => {
     setLoading(true)
@@ -510,7 +629,6 @@ function ProjectsPage({
       setError(e.message || String(e))
     } finally {
       setLoading(false)
-      setRefreshKey((k) => k + 1)
     }
   }, [role])
 
@@ -757,8 +875,6 @@ function ProjectsPage({
                     </span>
                   </button>
                 )}
-
-                <VisitsBlock project={p} refreshKey={refreshKey} />
 
                 <div className="row wrap card-actions">
                   <button
@@ -4201,6 +4317,7 @@ function App() {
         {route === 'projects' && (
           <ProjectsPage role={role} roleOptions={roleOptions} onRoleChange={changeRole} />
         )}
+        {route === 'visits' && <VisitsPage role={role} />}
         {route === 'runs' && <RunsPage role={role} />}
         {route === 'deployments' && <DeploymentsPage role={role} />}
         {route === 'environments' && <EnvironmentsPage role={role} />}

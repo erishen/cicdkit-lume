@@ -138,6 +138,10 @@ export func project_list(q, limit, offset) {
     let copy = redact.redact_project(items[i]);
     let rel = release.latest(str(get(copy, "id", "")));
     if (rel != null) { put(copy, "last_release", rel); }
+    // 只回一个布尔：这个项目配没配访客统计（域名 + PIN）。访客页据此决定
+    // 要不要发代理请求——9 个项目全发会撞上按 IP 限流，也白拉 6 个未配置的。
+    let ve = visits_endpoint(items[i]);
+    put(copy, "visits_configured", len(str(get(ve, "url", ""))) > 0 and len(str(get(ve, "pin", ""))) > 0);
     push(out, copy);
     i = i + 1;
   }
@@ -1205,6 +1209,8 @@ export func project_visits(id) {
   }
   put(out, "configured", true);
   put(out, "online", true);
+  // 域名回传只用于展示（前端卡片标题）；PIN 不在这里，也不会出现在任何响应里。
+  put(out, "url", url);
   return { status: 200, body: out };
 }
 

@@ -175,7 +175,7 @@ job 时，控制面把该运行标成 `interrupted`，不会误判成 failed。
 | `GET/PUT /api/projects/:id` | 详情 / 保存（PUT 需 `?role=human_admin`，掩码字段不回写） |
 | `DELETE /api/projects/:id` | 删除项目（需 `?role=human_admin`） |
 | `GET/POST /api/projects/:id/generate` | 补 `Dockerfile` / k8s 清单；GET = 只出方案，POST 带 `?apply=1` 才落盘（需 `?role=human_admin`） |
-| `GET /api/projects/:id/visits` | 线上访客统计：域名取自 target `note` 的「公网域名 …」、PIN 取自 `*_VISIT_PIN=`；未配置 → `configured:false`，站点挂了 → `online:false` |
+| `GET /api/projects/:id/visits` | 线上访客统计：域名取自 target `note` 的「公网域名 …」、PIN 取自 `*_VISIT_PIN=`；未配置 → `configured:false`，站点挂了 → `online:false`。控制台「访客」页把所有已配置站点聚到一页（总访问/今日/UV/近 7 天/最近访客），需要 `human_admin` |
 | `POST /api/projects/:id/:action` | `build` / `pipeline` / `validate` / `probe`（`validate` / `probe` 也支持 GET） |
 | `POST /api/webhook/:id` | 外部 CI 触发流水线；body 的 `secret` 对 `CICD_HOOK_KEY`（`?secret=` 仅兼容旧调用），不受角色闸门 |
 | `POST /api/agent/query` | Agent/Text2SQL：自然语言 → 受限单表 SELECT，只查 `agent_projects` / `agent_runs` / `agent_deployments`，强制 `LIMIT ≤ 100`，不写库；返回 SQL、表格和一句 AI 结论摘要（需任意合法角色，每分钟最多 5 次） |
