@@ -14,7 +14,9 @@ import "exec.lume" as exec;
 // 与上游 durationBuckets 一致（秒）。
 let BUCKETS = [10, 30, 60, 120, 300, 600, 1800, 3600];
 
-let STATUSES = ["queued", "running", "success", "failed", "canceled"];
+// interrupted 是 runner 重启丢 job 后的终态（jobs.sync 写入），必须计入，
+// 否则 /api/metrics 的合计会少于运行总数。
+let STATUSES = ["queued", "running", "success", "failed", "canceled", "interrupted"];
 let PROBE_RESULTS = ["ok", "fail", "err", "skip"];
 
 func bump(m, k) {
@@ -89,37 +91,48 @@ export func text() {
     i = i + 1;
   }
 
+  // 分页取全量：sql_query 单次上限 200 行，之前 255 条运行只统计到 200 条，
+  // active_runs 因此和 overview/运行列表对不上。
   let runs = [];
-  let rows = store.run_rows();
-  i = 0;
-  while (i < len(rows)) {
-    let r = store.parse_json(get(rows[i], "json", ""), null);
-    if (r != null) {
-      push(runs, r);
-      let sname = str(get(r, "status", ""));
-      if (get(counts, sname, null) != null) { bump(counts, sname); }
+  let page = 200;
+  let offset = 0;
+  let rows = store.run_rows(page, offset);
+  while (len(rows) > 0) {
+    let ri = 0;
+    while (ri < len(rows)) {
+      let r = store.parse_json(get(rows[ri], "json", ""), null);
+      if (r != null) {
+        push(runs, r);
+        let sname = str(get(r, "status", ""));
+        if (get(counts, sname, null) != null) { bump(counts, sname); }
+      }
+      ri = ri + 1;
     }
-    i = i + 1;
+    if (len(rows) < page) { rows = []; } else { offset = offset + page; rows = store.run_rows(page, offset); }
   }
 
   let probe = {};
-  i = 0;
-  while (i < len(PROBE_RESULTS)) {
-    put(probe, str(get(PROBE_RESULTS, i, "")), 0);
-    i = i + 1;
+  let pi = 0;
+  while (pi < len(PROBE_RESULTS)) {
+    put(probe, str(get(PROBE_RESULTS, pi, "")), 0);
+    pi = pi + 1;
   }
   let deploys = 0;
-  let drows = store.deployment_rows();
-  i = 0;
-  while (i < len(drows)) {
-    let d = store.parse_json(get(drows[i], "json", ""), null);
-    if (d != null) {
-      deploys = deploys + 1;
-      let ps = str(get(get(d, "probe", {}), "status", "skip"));
-      if (len(ps) == 0) { ps = "skip"; }
-      if (get(probe, ps, null) != null) { bump(probe, ps); }
+  offset = 0;
+  let drows = store.deployment_rows(page, offset);
+  while (len(drows) > 0) {
+    let j = 0;
+    while (j < len(drows)) {
+      let d = store.parse_json(get(drows[j], "json", ""), null);
+      if (d != null) {
+        deploys = deploys + 1;
+        let ps = str(get(get(d, "probe", {}), "status", "skip"));
+        if (len(ps) == 0) { ps = "skip"; }
+        if (get(probe, ps, null) != null) { bump(probe, ps); }
+      }
+      j = j + 1;
     }
-    i = i + 1;
+    if (len(drows) < page) { drows = []; } else { offset = offset + page; drows = store.deployment_rows(page, offset); }
   }
 
   let active = int(get(counts, "queued", 0)) + int(get(counts, "running", 0));

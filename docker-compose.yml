@@ -16,10 +16,11 @@ services:
   cicdkit-lume:
     build:
       context: .
-      # lume 二进制来源。本机默认取自编的 lume-bin:0.14.2（动态路由全走 worker 池 +
-      # 池/队列指标 + 大静态文件在主循环非阻塞流式，不占 worker）。
+      # lume 二进制来源。本机默认取 lume-bin:0.14.3（实际二进制 0.15.0；0.14.2 是
+      # 0.14.0，无 TLS）。动态路由全走 worker 池 + 池/队列指标 + 大静态文件在主循环
+      # 非阻塞流式，不占 worker。
       args:
-        LUME_BIN_IMAGE: ${LUME_BIN_IMAGE:-lume-bin:0.14.2}
+        LUME_BIN_IMAGE: ${LUME_BIN_IMAGE:-lume-bin:0.14.3}
     image: cicdkit-lume:dev
     container_name: cicdkit-lume
     ports:
