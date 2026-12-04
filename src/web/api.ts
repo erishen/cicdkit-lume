@@ -13,6 +13,8 @@ export interface LastDeploy {
 export interface Project {
   id: string
   name: string
+  // 项目列表里的派生标记：target note 有「公网域名」且部署参数有 *_VISIT_PIN。
+  visits_configured?: boolean
   description?: string
   repository?: string
   branch?: string
@@ -656,7 +658,10 @@ export const API = {
   // 线上访客统计：代理到项目自己的 /api/visits?pin=。
   // configured:false = 项目没配域名/PIN（界面应静默隐藏）；
   // configured:true + online:false = 站点挂了（界面应显示断线，而不是 0）。
-  projectVisits: (id: string) => request<Visits>(`/api/projects/${encodeURIComponent(id)}/visits`),
+  // 读它需要 human_admin（project-visits 资源），所以必须把当前角色带上，
+  // 否则默认 agent_operator 会被 403，调用方会误判成「未配置」。
+  projectVisits: (id: string, role?: string) =>
+    request<Visits>(`/api/projects/${encodeURIComponent(id)}/visits${roleQuery(role)}`),
 
   deployment: (id: string) => request<Deployment>(`/api/deployments/${encodeURIComponent(id)}`),
 
