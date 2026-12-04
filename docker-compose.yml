@@ -68,6 +68,12 @@ services:
       CICD_RELEASE_KEEP: ${CICD_RELEASE_KEEP:-200}
       # 顶栏默认角色；单人用 cicd 账号时设为 human_admin，省去每次手切。
       CICD_DEFAULT_ROLE: ${CICD_DEFAULT_ROLE:-agent_operator}
+      # 按 IP 的令牌桶限流（rps，0=关）。开了 Basic Auth 就必须开它，否则
+      # agenthttpd 每次启动都警告；20rps 对单页并发加载足够宽。
+      RATE_LIMIT_RPS: ${RATE_LIMIT_RPS:-20}
+      # 慢路径 worker 池（每个是 fork 进程，常驻 ~15MB）。默认 8，池太小会让
+      # 两个 150s 的诊断请求堵死 API；本机内存紧张时可下调到 4。
+      LUME_WORKERS: ${LUME_WORKERS:-8}
     volumes:
       # 可写：SQLite（store.db）+ secrets/ + 运行日志（runner 追加写、这里读）。
       - ./.data:/app/.data

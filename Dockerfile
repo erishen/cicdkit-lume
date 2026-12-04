@@ -35,11 +35,19 @@ COPY --from=lume-bin /usr/local/bin/lume /usr/local/bin/lume
 
 # 非 root 运行（uid 10001，与本家族其他 lume 服务一致）。
 # .data 需要可写：store.db（SQLite）与 logs/ 都在这里。
-RUN addgroup -S -g 10001 lume \
+#   sqlite        入口脚本用 CLI 把 store.db 切到 WAL（lume 的 SQL 护栏禁 PRAGMA）
+#   ca-certificates  lume 静态二进制编的是 Debian 的 OpenSSL 默认路径
+#                 (/usr/lib/ssl)，alpine 只有 /etc/ssl/certs；不显式给
+#                 SSL_CERT_FILE 时所有 https 探测都会 "TLS handshake failed"。
+RUN apk add --no-cache ca-certificates sqlite \
+ && addgroup -S -g 10001 lume \
  && adduser -S -D -H -u 10001 -G lume lume \
  && mkdir -p /app/www /app/.data
 
 WORKDIR /app
+# 入口脚本：WAL 初始化后 exec lume。
+COPY entrypoint.sh /usr/local/bin/entrypoint.sh
+RUN chmod +x /usr/local/bin/entrypoint.sh
 # docroot（含 ui 阶段构建出的 app.js）
 COPY --from=ui /web/www/ ./www/
 # Lume 入口 + 业务模块（src/guard.lume 按路径 import vendor/lume-core/lib/*.lume）
@@ -50,15 +58,23 @@ RUN chown -R 10001:10001 /app
 
 # 控制面自己持有状态（SQLite + 日志），执行面是同网络的 runner。
 # 端口固定 18107（宿主机侧由 compose 发布）。
+# 静态 lume 的 OpenSSL 默认证书目录是 Debian 的 /usr/lib/ssl，alpine 没有；
+# 显式指到 alpine 的 CA 包，否则控制面里所有 https 出站（探针、访客统计、
+# https 的 LLM 网关）都报 TLS handshake failed。
 ENV LUME_BIND=0.0.0.0 \
     LUME_PORT=18107 \
     LUME_DATA=/app/.data \
     RUNNER_BASE=http://runner:8899 \
     CICD_WORK_DIR=/projects \
-    CICD_FS_ROOTS=/projects
+    CICD_FS_ROOTS=/projects \
+    SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt \
+    SSL_CERT_DIR=/etc/ssl/certs
 
 USER 10001
 EXPOSE 18107
+
+# WAL 初始化（见 entrypoint.sh），随后 exec CMD。
+ENTRYPOINT ["/usr/local/bin/entrypoint.sh"]
 
 # 只看本进程是否在服务；runner 掉线由 /api/health 的 runner_ok 字段体现，不拖垮容器。
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \

@@ -56,11 +56,15 @@ if (lc_bind == null) { lc_bind = "127.0.0.1"; }
 let lc_port = env("LUME_PORT");
 if (lc_port == null) { lc_port = "8096"; }
 
+// 慢路径 worker 池容量。每个 /api/* 可能是一次 runner 往返或一次模型调用
+// （诊断预算 150s），池太小时两个慢请求就能堵死整层 API，所以默认 8；
+// 可用 LUME_WORKERS 下调（每个 worker 是一个 fork 进程，常驻 ~15MB）。
+let lc_workers = env("LUME_WORKERS");
+if (lc_workers == null or len(trim(str(lc_workers))) == 0) { lc_workers = "8"; }
+
 server {
   port = int(lc_port);
-  // 8 = agent-httpd 慢路径 worker 池容量。每个 /api/* 可能是一次 runner
-  // 往返或一次模型调用（诊断预算 150s），池太小时两个慢请求就能堵死整层 API。
-  workers = 8;
+  workers = int(lc_workers);
   bind = str(lc_bind);
   docroot = "./www";
   spa = true;                       // history 路由：GET + 静态 404 → www/index.html

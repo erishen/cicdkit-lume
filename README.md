@@ -587,6 +587,9 @@ make docker-down
 - **发布后探针在控制面进程里发 HTTP**：URL 取项目的 `probe.url`，超时取 `probe.timeout`（默认 6s，上限 15s），
   结果只写进部署记录（`ok`/`fail`/`err`/`skip`），不改变发布结论。控制面跑在容器里，
   配成 `127.0.0.1` 的目标探到的是容器自身，结果只能参考；没有 `probe.url` 的项目记 `skip`。
+  https 目标依赖镜像里的 CA：静态 lume 编的是 Debian 的 OpenSSL 默认路径，alpine 上没有，
+  所以镜像显式设了 `SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt`（缺了会一律 `TLS handshake failed`）。
+  目标被安全组/端口策略挡住时同样记 `err`——那是「控制面探不到」，不是站点挂了。
 - **`sql_query` 单次最多回 200 行**：超过会静默截断。`store.run_rows()` / `deployment_rows()` 因此
   强制带 `LIMIT/OFFSET`，指标和历史清洗都按 200 行分页遍历；新增取数时不要再写不带 limit 的全表查询。
 - **日志读取走 runner 区间接口**：`GET /jobs/:id/log?from=…&max=…` 每次最多回 256 KiB，控制面优先用它；runner 重启丢了 job 或老运行没有 `job_id` 时，才回落到共享日志目录按整个文件读。
@@ -598,6 +601,16 @@ make docker-down
 - **归档按条数保留**：`runs_archive` + `logs-archive/` 受 `CICD_ARCHIVE_KEEP`（默认 1000）约束，
   每次归档后裁剪最老的；`CICD_RUN_KEEP` 管的是活跃运行，两者独立。
   超过 16 MiB 的日志归档不了，`log_archived=false` 且原文件保留在 `logs/` 里。
+- **SQLite 用 WAL**：lume 的 SQL 护栏不放行 `PRAGMA`（`sql_write` 只收 DML/`CREATE TABLE`，
+  `sql_query` 只收 `SELECT`），所以由容器入口脚本 `entrypoint.sh` 在 lume 打开库之前用
+  `sqlite3 store.db 'PRAGMA journal_mode=WAL;'` 切一次；`journal_mode` 是文件头属性，之后连接沿用。
+  **备份要带 `.data/store.db-wal` 和 `store.db-shm`**，或者先停容器再拷（WAL 里可能还有未 checkpoint 的提交）。
+  入口脚本失败不阻塞启动，会退回 rollback journal。
+- **按 IP 限流默认开**（`RATE_LIMIT_RPS=20`）：令牌桶在 POSIX 共享内存里，按对端 IP 计（配了
+  `RATE_LIMIT_TRUSTED_PROXIES` 才信 `X-Forwarded-For`）。关了 Basic Auth 仍可设 0 关闭；
+  反向代理后一定要配 trusted proxies，否则所有客户端会共用代理那一个桶。
+- **慢路径 worker 池可用 `LUME_WORKERS` 调**（默认 8）：每个 worker 是一个 fork 进程，常驻约 15MB。
+  池太小会让两个 150s 的诊断请求堵死 API；内存紧张时下调到 4，代价是并发慢请求的排队。
 - **SQLite 不能建索引**：DDL 护栏只允许 `CREATE TABLE`，`CREATE INDEX` 被拒。当前 200 来条记录无所谓，
   记录量上百倍增长后列表查询会变慢，到那时得换存储层而不是硬扛。
 - **runner 的任务表只在内存里**：重启即丢，控制面会把还在跑的运行标成 `interrupted`（不会再标成 running 干等）。
