@@ -221,58 +221,27 @@ func stage_brief(run) {
   return out;
 }
 
-// 按时间倒序。Lume 的 `>` 只吃数字（字符串比较没有内建），所以排序键用
-// created_ts（运行记录里一定有；部署记录的 json 可能没有，缺了当 0）。
-// 列表最多几十条，用「每轮挑最大再标记已取」的选择排序：列表下标不能赋值，
-// 只能 push。键相同就保持原序 —— 而原序已经是 SQL 的 created_ts DESC。
-func sort_recent(list) {
-  let n = len(list);
-  let seen = {};
-  let out = [];
-  let k = 0;
-  while (k < n) {
-    let best = -1;
-    let i = 0;
-    while (i < n) {
-      if (not get(seen, str(i), false)) {
-        if (best < 0) { best = i; }
-        else if (jint(list[i], "created_ts", 0) > jint(list[best], "created_ts", 0)) { best = i; }
-      }
-      i = i + 1;
-    }
-    if (best < 0) { k = n; }
-    else {
-      push(out, list[best]);
-      put(seen, str(best), true);
-      k = k + 1;
-    }
-  }
-  return out;
-}
-
-// 取前 n 条（没有 slice 内建）
-func take_first(list, n) {
-  let out = [];
-  let i = 0;
-  while (i < len(list) and i < n) { push(out, list[i]); i = i + 1; }
-  return out;
-}
-
 func cap_overview() {
   let page = store.list_projects("", 500, 0);
   let ps = jlist(page, "projects");
-  let stats = { success: 0, failed: 0, running: 0, canceled: 0 };
-  let last = [];
+  let ids = [];
   let names = [];
   let i = 0;
   while (i < len(ps)) {
-    let p = ps[i];
-    let pid = jstr(p, "id");
-    let pname = jstr(p, "name");
-    push(names, pname);
-    let runs = jlist(store.list_runs(pid, 1, 0), "runs");
-    if (len(runs) > 0) {
-      let r = runs[0];
+    push(ids, jstr(ps[i], "id"));
+    push(names, jstr(ps[i], "name"));
+    i = i + 1;
+  }
+  // 一次窗口查询取每个项目的最新运行，不再按项目逐条查库。
+  let latest = store.latest_runs(ids);
+  let stats = { success: 0, failed: 0, running: 0, canceled: 0 };
+  let last = [];
+  i = 0;
+  while (i < len(ps)) {
+    let pid = jstr(ps[i], "id");
+    let pname = jstr(ps[i], "name");
+    let r = get(latest, pid, null);
+    if (r != null) {
       let st = jstr(r, "status");
       if (st == "success") { put(stats, "success", int(get(stats, "success", 0)) + 1); }
       if (st == "failed") { put(stats, "failed", int(get(stats, "failed", 0)) + 1); }
@@ -297,33 +266,25 @@ func cap_overview() {
 }
 
 func cap_recent_runs(limit) {
-  let page = store.list_projects("", 500, 0);
-  let ps = jlist(page, "projects");
-  let all = [];
+  // 单条全局按时间倒序查询；每个项目取 N 条再合并的结果，与全局前 N 条等价。
+  let runs = jlist(store.list_runs("", limit, 0), "runs");
+  let out = [];
   let i = 0;
-  while (i < len(ps)) {
-    let p = ps[i];
-    let runs = jlist(store.list_runs(jstr(p, "id"), limit, 0), "runs");
-    let k = 0;
-    while (k < len(runs)) {
-      let r = runs[k];
-      push(all, {
-        id: jstr(r, "id"),
-        project: jstr(p, "name"),
-        trigger: jstr(r, "trigger"),
-        image_tag: jstr(r, "image_tag"),
-        status: jstr(r, "status"),
-        stages: stage_brief(r),
-        created_at: jstr(r, "created_at"),
-        duration_ms: duration_ms(r),
-      });
-      k = k + 1;
-    }
+  while (i < len(runs)) {
+    let r = runs[i];
+    push(out, {
+      id: jstr(r, "id"),
+      project: jstr(r, "project_name"),
+      trigger: jstr(r, "trigger"),
+      image_tag: jstr(r, "image_tag"),
+      status: jstr(r, "status"),
+      stages: stage_brief(r),
+      created_at: jstr(r, "created_at"),
+      duration_ms: duration_ms(r),
+    });
     i = i + 1;
   }
-  all = sort_recent(all);
-  all = take_first(all, limit);
-  return { count: len(all), runs: all };
+  return { count: len(out), runs: out };
 }
 
 // 耗时用库里的 started_ts / ended_ts（整数秒）；Lume 没有日期解析内建，
@@ -336,37 +297,28 @@ func duration_ms(run) {
 }
 
 func cap_deployments(limit) {
-  let page = store.list_projects("", 500, 0);
-  let ps = jlist(page, "projects");
-  let all = [];
+  let ds = jlist(store.list_deployments("", limit, 0), "deployments");
+  let out = [];
   let i = 0;
-  while (i < len(ps)) {
-    let p = ps[i];
-    let ds = jlist(store.list_deployments(jstr(p, "id"), limit, 0), "deployments");
-    let k = 0;
-    while (k < len(ds)) {
-      let d = ds[k];
-      let probe = jmap(d, "probe");
-      push(all, {
-        id: jstr(d, "id"),
-        project: jstr(p, "name"),
-        image_ref: jstr(d, "image_ref"),
-        cluster: jstr(d, "cluster"),
-        namespace: jstr(d, "namespace"),
-        method: jstr(d, "method"),
-        target: jstr(d, "target"),
-        status: jstr(d, "status"),
-        probe_status: jstr(probe, "status"),
-        probe_url: jstr(probe, "url"),
-        created_at: jstr(d, "created_at"),
-      });
-      k = k + 1;
-    }
+  while (i < len(ds)) {
+    let d = ds[i];
+    let probe = jmap(d, "probe");
+    push(out, {
+      id: jstr(d, "id"),
+      project: jstr(d, "project_name"),
+      image_ref: jstr(d, "image_ref"),
+      cluster: jstr(d, "cluster"),
+      namespace: jstr(d, "namespace"),
+      method: jstr(d, "method"),
+      target: jstr(d, "target"),
+      status: jstr(d, "status"),
+      probe_status: jstr(probe, "status"),
+      probe_url: jstr(probe, "url"),
+      created_at: jstr(d, "created_at"),
+    });
     i = i + 1;
   }
-  all = sort_recent(all);
-  all = take_first(all, limit);
-  return { count: len(all), deployments: all };
+  return { count: len(out), deployments: out };
 }
 
 // 只给摘要：完整 diagnosis 和 error_excerpt 可能含 IP/路径/密钥痕迹。
