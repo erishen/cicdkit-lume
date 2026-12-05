@@ -142,7 +142,7 @@ export function VisitsPage({ role }: { role: string }) {
     }
     load()
     // 访客数据变化慢，60s 一次足够；项目数量有限（每站一次代理请求）。
-    const t = window.setInterval(load, 60000)
+    const t = window.setInterval(() => { if (!document.hidden) load() }, 60000)
     return () => window.clearInterval(t)
   }, [load, allowed])
 

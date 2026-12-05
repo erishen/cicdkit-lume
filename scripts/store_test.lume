@@ -25,6 +25,7 @@ func ok(label, cond) {
 print("store: init");
 store.init();
 ok("db 文件已创建", read_file(store.db()) != null);
+ok("ping 探针可用", bool(get(store.ping(), "ok", false)));
 
 // ---- 项目 CRUD ----
 print("store: project CRUD");
@@ -361,6 +362,22 @@ ok("运行已空", int(get(store.list_runs("", 10, 0), "total", 0)) == 0);
 ok("清空部署", int(store.clear_deployments()) == 5);
 ok("删除项目", int(store.delete_project("proj-t1")) == 1);
 ok("项目已删", store.get_project("proj-t1") == null);
+
+// ---- 批量最新发布 / 总览计数 ----
+print("store: latest_releases / run_stats");
+store.put_project({ id: "proj-stat", name: "stat", description: "", repository: "", branch: "main" }, true);
+store.put_release({ id: "rel-old", project_id: "proj-stat", project_name: "stat", status: "success", created_ts: 100 });
+store.put_release({ id: "rel-new", project_id: "proj-stat", project_name: "stat", status: "failed", created_ts: 200 });
+let rels = store.latest_releases(["proj-stat", "proj-none"]);
+ok("批量只回有发布的项目", len(keys(rels)) == 1 and str(get(get(rels, "proj-stat", {}), "id", "")) == "rel-new");
+let s0 = store.run_stats();
+store.put_run({ id: "run-stat-a", project_id: "proj-stat", project_name: "stat", trigger: "manual", status: "running", created_ts: now() });
+store.put_run({ id: "run-stat-b", project_id: "proj-stat", project_name: "stat", trigger: "manual", status: "failed", created_ts: now() });
+store.put_run({ id: "run-stat-c", project_id: "proj-stat", project_name: "stat", trigger: "manual", status: "queued", created_ts: now() });
+let s1 = store.run_stats();
+ok("run_stats 总数增量", int(get(s1, "total", 0)) == int(get(s0, "total", 0)) + 3);
+ok("run_stats running 增量", int(get(s1, "running", 0)) == int(get(s0, "running", 0)) + 2);
+ok("run_stats failed 增量", int(get(s1, "failed", 0)) == int(get(s0, "failed", 0)) + 1);
 
 // ---- 级联删除 ----
 print("store: cascade");

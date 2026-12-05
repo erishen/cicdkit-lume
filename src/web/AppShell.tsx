@@ -40,7 +40,7 @@ export default function App() {
         .catch(() => setHealth(null))
     }
     poll()
-    const t = window.setInterval(poll, 20000)
+    const t = window.setInterval(() => { if (!document.hidden) poll() }, 20000)
     return () => window.clearInterval(t)
   }, [])
 
