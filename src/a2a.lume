@@ -557,8 +557,9 @@ func handle_send(rpc) {
     save_task(t);
     return { status: 200, body: rpc_result(id, t) };
   }
+  // dispatch 是同步只读查询，不需要先落一次 working 再落终态；
+  // 少一次写库和一次裁剪计数，调用方拿到的仍是完成后的任务。
   advance(t, "working", "dispatch " + cap, null);
-  save_task(t);
   let res = dispatch(cap, args);
   advance(t, str(get(res, "state", "completed")), str(get(res, "note", "")), get(res, "result", null));
   save_task(t);
