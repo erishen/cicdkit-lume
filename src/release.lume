@@ -14,6 +14,7 @@
 // 阶段顺序、端口校验、run_id 关联和状态机。
 
 import "store.lume" as store;
+import "store_releases.lume" as releases;
 import "validate.lume" as validate;
 import "jobs.lume" as jobs;
 
@@ -273,7 +274,7 @@ func port_from(ports, name) {
 func save(rel) {
   put(rel, "updated_ts", now());
   put(rel, "updated_at", store.fmt_iso(now()));
-  return store.put_release(rel);
+  return releases.put_release(rel);
 }
 
 // 启动第 idx 个阶段。会原地修改 rel（调用方负责 save），失败时把阶段和链路
@@ -458,7 +459,7 @@ func sync_stage(rel, idx) {
 
 // 同步当前阶段；auto=true 时自动推进非生产阶段，生产阶段只置 ready。
 export func sync(id) {
-  let rel = store.get_release(id);
+  let rel = releases.get_release(id);
   if (rel == null) { return null; }
   let status = str(get(rel, "status", ""));
   if (status == "success" or status == "failed" or status == "canceled") { return rel; }
@@ -560,7 +561,7 @@ export func advance(id, opts, actor) {
 }
 
 export func cancel(id, actor) {
-  let rel = store.get_release(id);
+  let rel = releases.get_release(id);
   if (rel == null) { return { ok: false, release: null, err: "发布链路不存在" }; }
   let status = str(get(rel, "status", ""));
   if (status == "success" or status == "failed" or status == "canceled") {
@@ -586,8 +587,8 @@ export func cancel(id, actor) {
 }
 
 export func list(project_id, limit) {
-  let releases = store.list_releases(project_id, limit);
+  let releases = releases.list_releases(project_id, limit);
   return { ok: true, releases: releases, total: len(releases) };
 }
 
-export func latest(project_id) { return store.latest_release(project_id); }
+export func latest(project_id) { return releases.latest_release(project_id); }

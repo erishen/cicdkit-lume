@@ -6,6 +6,7 @@ import "exec.lume" as exec;
 import "jobs.lume" as jobs;
 import "redact.lume" as redact;
 import "api_util.lume" as util;
+import "store_audit.lume" as audit;
 
 func env_targets(p) {
   let ts = get(p, "targets", null);
@@ -288,7 +289,7 @@ export func environment_action(host, raw_body, actor) {
   let ok = bool(get(sub, "ok", false));
   let jid = str(get(sub, "id", ""));
   // 审计先落库：失败也要留“谁尝试过这个动作”，不是只留成功。
-  let audit = store.put_env_action({
+  let audit = audit.put_env_action({
     host: h, project_id: pid, project_name: str(get(p, "name", "")),
     target: tname, action: action, action_label: cmd_label,
     status: (ok ? "submitted" : "submit_failed"), actor: str(actor),
@@ -307,7 +308,7 @@ export func environment_action(host, raw_body, actor) {
 }
 
 export func environment_actions(host, since, until, limit) {
-  return store.list_env_actions(host, since, until, limit);
+  return audit.list_env_actions(host, since, until, limit);
 }
 
 export func environment_snapshot_get(job_id) {
@@ -334,7 +335,7 @@ export func environment_snapshot_get(job_id) {
     let fin = "failed";
     if (js == "done" and ex == 0) { fin = "success"; }
     if (js == "canceled") { fin = "canceled"; }
-    store.finish_env_action(jid, fin, ex);
+    audit.finish_env_action(jid, fin, ex);
   }
   return {
     status: 200,
