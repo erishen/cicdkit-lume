@@ -32,7 +32,8 @@ store.put_deployment({ id: "dep-agent-1", project_id: "proj-agent", project_name
                        method: "ssh", target: "prod", image_ref: "agent-demo:t1",
                        status: "success", probe: { status: "ok", url: "http://127.0.0.1:1/x" },
                        created_at: "2026-11-03T10:05:00Z" });
-agent.sync();
+let sync_r = agent.sync();
+ok("同步成功", get(sync_r, "ok", false) == true);
 
 print("agent: sync");
 let projects = agent.execute("SELECT name, branch FROM agent_projects LIMIT 5");
