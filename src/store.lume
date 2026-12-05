@@ -242,6 +242,33 @@ export func list_runs(project_id, limit, offset) {
   return { runs: out, total: total };
 }
 
+// 项目总览批量取每个项目的最新运行，避免 N 个项目开 N 次 SQLite 连接。
+export func latest_runs(ids) {
+  let ph = [];
+  let params = [];
+  let i = 0;
+  while (i < len(ids)) {
+    push(ph, "?");
+    push(params, str(ids[i]));
+    i = i + 1;
+  }
+  if (len(ph) == 0) { return {}; }
+  let rows = sql_query(db(),
+    "SELECT project_id, json FROM (" +
+    "SELECT project_id, json, ROW_NUMBER() OVER (PARTITION BY project_id ORDER BY created_ts DESC, id DESC) AS rn " +
+    "FROM runs WHERE project_id IN (" + join(ph, ",") + ")) WHERE rn = 1",
+    params);
+  let out = {};
+  i = 0;
+  while (i < len(rows)) {
+    let pid = str(get(rows[i], "project_id", ""));
+    let r = parse_json(get(rows[i], "json", ""), null);
+    if (len(pid) > 0 and r != null) { put(out, pid, r); }
+    i = i + 1;
+  }
+  return out;
+}
+
 // 总览的计数不能从「最近 200 条」里数：运行超过 200 条后 running/failed 会少算。
 export func run_stats() {
   // 一次查询同时拿总数与两个状态计数；分开查会多开两次 SQLite 连接。

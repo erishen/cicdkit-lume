@@ -380,6 +380,10 @@ let s1 = store.run_stats();
 ok("run_stats 总数增量", int(get(s1, "total", 0)) == int(get(s0, "total", 0)) + 3);
 ok("run_stats running 增量", int(get(s1, "running", 0)) == int(get(s0, "running", 0)) + 2);
 ok("run_stats failed 增量", int(get(s1, "failed", 0)) == int(get(s0, "failed", 0)) + 1);
+store.put_run({ id: "run-lr-old", project_id: "proj-latest", project_name: "latest", trigger: "manual", status: "success", created_ts: 100 });
+store.put_run({ id: "run-lr-new", project_id: "proj-latest", project_name: "latest", trigger: "manual", status: "failed", created_ts: 200 });
+let lr = store.latest_runs(["proj-latest", "proj-none"]);
+ok("批量只回有运行的项目", len(keys(lr)) == 1 and str(get(get(lr, "proj-latest", {}), "id", "")) == "run-lr-new");
 
 // ---- 级联删除 ----
 print("store: cascade");
