@@ -1,0 +1,115 @@
+// store_releases.lume — 整体发布链路的持久化（从 store.lume 拆出）。
+
+import "store.lume" as store;
+
+export func release_keep() {
+  let d = env("CICD_RELEASE_KEEP");
+  let n = 200;
+  if (d != null and len(trim(str(d))) > 0) { n = int(str(d)); }
+  if (n < 10) { n = 10; }
+  return n;
+}
+
+export func put_release(r) {
+  let id = str(get(r, "id", ""));
+  if (len(id) == 0) { return { ok: false, err: "release id 为空" }; }
+  let created = int(get(r, "created_ts", 0));
+  if (created == 0) { created = now(); }
+  let updated = int(get(r, "updated_ts", 0));
+  if (updated == 0) { updated = created; }
+  put(r, "created_ts", created);
+  put(r, "updated_ts", updated);
+  if (len(str(get(r, "created_at", ""))) == 0) { put(r, "created_at", store.fmt_iso(created)); }
+  if (len(str(get(r, "updated_at", ""))) == 0) { put(r, "updated_at", store.fmt_iso(updated)); }
+  let sql = "INSERT OR REPLACE INTO releases (id, project_id, project_name, status, image_ref, current_stage, created_ts, updated_ts, json) VALUES (?, ?, ?, ?, ?, " + str(int(get(r, "current", -1))) + ", " + str(created) + ", " + str(updated) + ", ?)";
+  let params = [id,
+    str(get(r, "project_id", "")), str(get(r, "project_name", "")),
+    str(get(r, "status", "")), str(get(r, "image_ref", "")), stringify(r)];
+  let res = try(() => sql_write(store.db(), sql, params));
+  if (res.err != null) { return { ok: false, err: str(res.err) }; }
+  prune_releases(release_keep());
+  return { ok: true, err: "" };
+}
+
+export func get_release(id) {
+  let rows = sql_query(store.db(), "SELECT json FROM releases WHERE id = ?", [str(id)]);
+  if (len(rows) == 0) { return null; }
+  return store.parse_json(get(rows[0], "json", ""), null);
+}
+
+// 项目列表批量取每个项目的最新发布，避免 N 个项目开 N 次 SQLite 连接。
+export func latest_releases(ids) {
+  let ph = [];
+  let params = [];
+  let i = 0;
+  while (i < len(ids)) {
+    push(ph, "?");
+    push(params, str(ids[i]));
+    i = i + 1;
+  }
+  if (len(ph) == 0) { return {}; }
+  let rows = sql_query(store.db(),
+    "SELECT project_id, json FROM (" +
+    "SELECT project_id, json, ROW_NUMBER() OVER (PARTITION BY project_id ORDER BY created_ts DESC, id DESC) AS rn " +
+    "FROM releases WHERE project_id IN (" + join(ph, ",") + ")) WHERE rn = 1",
+    params);
+  let out = {};
+  i = 0;
+  while (i < len(rows)) {
+    let pid = str(get(rows[i], "project_id", ""));
+    let rel = store.parse_json(get(rows[i], "json", ""), null);
+    if (len(pid) > 0 and rel != null) { put(out, pid, rel); }
+    i = i + 1;
+  }
+  return out;
+}
+
+export func latest_release(project_id) {
+  let rows = sql_query(store.db(), "SELECT json FROM releases WHERE project_id = ? ORDER BY created_ts DESC, id DESC LIMIT 1", [str(project_id)]);
+  if (len(rows) == 0) { return null; }
+  return store.parse_json(get(rows[0], "json", ""), null);
+}
+
+export func list_releases(project_id, limit) {
+  let n = int(limit);
+  if (n <= 0) { n = 20; }
+  if (n > 200) { n = 200; }
+  let rows = [];
+  if (len(trim(str(project_id))) > 0) {
+    rows = sql_query(store.db(), "SELECT json FROM releases WHERE project_id = ? ORDER BY created_ts DESC, id DESC LIMIT " + str(n), [str(project_id)]);
+  } else {
+    rows = sql_query(store.db(), "SELECT json FROM releases ORDER BY created_ts DESC, id DESC LIMIT " + str(n), []);
+  }
+  let out = [];
+  let i = 0;
+  while (i < len(rows)) {
+    let r = store.parse_json(get(rows[i], "json", ""), null);
+    if (r != null) { push(out, r); }
+    i = i + 1;
+  }
+  return out;
+}
+
+// 只裁终态链路：running / ready / queued 还在等下一页轮询推进，不能删。
+export func prune_releases(keep) {
+  let k = int(keep);
+  if (k < 10) { k = 10; }
+  let rows = sql_query(store.db(), "SELECT COUNT(*) AS n FROM releases", []);
+  let total = 0;
+  if (len(rows) > 0) { total = int(get(rows[0], "n", 0)); }
+  if (total <= k) { return 0; }
+  let cut = total - k;
+  let rows2 = sql_query(store.db(), "SELECT id FROM releases WHERE status = 'success' OR status = 'failed' OR status = 'canceled' ORDER BY created_ts ASC, id ASC LIMIT " + str(cut), []);
+  let n = 0;
+  let j = 0;
+  while (j < len(rows2)) {
+    let res = try(() => sql_write(store.db(), "DELETE FROM releases WHERE id = ?", [str(get(rows2[j], "id", ""))]));
+    if (res.err == null) { n = n + 1; }
+    j = j + 1;
+  }
+  return n;
+}
+
+// ---------- 知识库 ----------
+// 条目结构照抄 cicdkit kb.json：signature 是关键（同项目同阶段同错误 → 复用结论）。
+

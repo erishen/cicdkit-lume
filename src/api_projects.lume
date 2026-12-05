@@ -10,6 +10,7 @@ import "release.lume" as release;
 import "secrets.lume" as secrets;
 import "api_util.lume" as util;
 import "api_visits.lume" as visits;
+import "store_releases.lume" as releases;
 
 export func project_list(q, limit, offset) {
   let page = store.list_projects(q, limit, offset);
@@ -17,7 +18,7 @@ export func project_list(q, limit, offset) {
   let ids = [];
   let i = 0;
   while (i < len(items)) { push(ids, str(get(items[i], "id", ""))); i = i + 1; }
-  let rels = store.latest_releases(ids);
+  let rels = releases.latest_releases(ids);
   let out = [];
   i = 0;
   while (i < len(items)) {

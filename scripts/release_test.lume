@@ -5,6 +5,7 @@
 
 import "../src/release.lume" as release;
 import "../src/store.lume" as store;
+import "../src/store_releases.lume" as releases;
 store.init();
 
 let st = { fails: 0, checks: 0 };
@@ -92,7 +93,7 @@ let bad = {
   stages: [{ env: "build", status: "running", run_id: "", target: "", port: "" }],
   created_ts: now(), updated_ts: now(), error: "",
 };
-let wb = store.put_release(bad);
+let wb = releases.put_release(bad);
 ok("坏链路能落库", get(wb, "ok", false));
 let sb = release.sync("rel-bad");
 ok("无 run_id 的阶段置失败", sb != null and str(get(sb, "status", "")) == "failed");
@@ -107,7 +108,7 @@ let ready = {
   ],
   created_ts: now(), updated_ts: now(), error: "",
 };
-store.put_release(ready);
+releases.put_release(ready);
 let ar = release.advance("rel-ready", {}, "tester");
 ok("生产阶段无确认不能推进", get(ar, "ok", false) == false and contains(str(get(ar, "err", "")), "生产阶段需要单独确认"));
 let ar_self = release.advance("rel-ready", { confirm_prod: true }, "tester");

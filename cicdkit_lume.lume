@@ -74,6 +74,7 @@ server {
 import "src/app_api.lume" as api;
 import "src/store.lume" as store;
 import "src/store_legacy.lume" as legacy;
+import "src/store_audit.lume" as store_audit;
 import "src/guard.lume" as guard;
 import "src/access.lume" as access;
 import "src/redact.lume" as redact;
@@ -240,7 +241,7 @@ func audit_access(req, gate, resource, action, label) {
     reason: str(get(g, "reason", "")),
     auth: how,
   };
-  store.put_access_event(e);
+  store_audit.put_access_event(e);
 }
 
 // 身份绑定开启时按资源表判定；没开启才回退旧的 guard（resource 表未登记即拒绝）。
@@ -737,7 +738,7 @@ get "/api/audit/access", (req) => {
   if (blocked != null) { return blocked; }
   return {
     status: 200,
-    body: store.list_access_events(qstr(req, "user", ""), qstr(req, "resource", ""), qint(req, "since", 0), qint(req, "until", 0), qlimit(req, "limit", 50)),
+    body: store_audit.list_access_events(qstr(req, "user", ""), qstr(req, "resource", ""), qint(req, "since", 0), qint(req, "until", 0), qlimit(req, "limit", 50)),
   };
 };
 
