@@ -1,0 +1,39 @@
+// api_deployments.lume
+
+import "store.lume" as store;
+import "exec.lume" as exec;
+import "jobs.lume" as jobs;
+import "redact.lume" as redact;
+import "api_util.lume" as util;
+import "api_runs.lume" as runs;
+
+export func deployment_list(project_id, limit, offset) {
+  let page = store.list_deployments(project_id, limit, offset);
+  return { deployments: get(page, "deployments", []), total: int(get(page, "total", 0)) };
+}
+
+export func deployment_get(id) {
+  let d = store.get_deployment(id);
+  if (d == null) { return { status: 404, body: { ok: false, error: "部署记录不存在" } }; }
+  return { status: 200, body: d };
+}
+
+// 部署记录本身不带日志，但它记了 run_id：诊断直接转给那次运行的 diagnose，
+// 与上游 /api/deployments/:id/diagnose 语义一致。
+export func deployment_diagnose(id) {
+  let d = store.get_deployment(id);
+  if (d == null) { return { status: 404, body: { ok: false, error: "部署记录不存在" } }; }
+  let rid = str(get(d, "run_id", ""));
+  if (len(rid) == 0 or store.get_run(rid) == null) {
+    return { status: 404, body: { ok: false, error: "找不到该部署对应的运行记录（无法读取日志）" } };
+  }
+  return runs.run_diagnose(rid);
+}
+
+export func deployment_clear() {
+  let n = store.clear_deployments();
+  return { status: 200, body: { ok: true, deleted: int(n) } };
+}
+
+// ---------- 知识库 ----------
+

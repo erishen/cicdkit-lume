@@ -1,0 +1,183 @@
+// api_visits.lume
+
+import "store.lume" as store;
+import "validate.lume" as validate;
+import "redact.lume" as redact;
+import "api_util.lume" as util;
+
+let VISIT_PIN_RE = "([A-Z][A-Z0-9_]*_VISIT_PIN)=([^ \t\r\n]+)";
+let VISIT_DOMAIN_RE = "公网域名[ \t]+([^ \t;；,，]+)";
+
+func first_group(text, re, idx) {
+  let hits = str_match(re, text);
+  if (len(hits) == 0) { return ""; }
+  let gs = get(hits[0], "groups", []);
+  if (len(gs) <= idx) { return ""; }
+  return str(get(gs, idx, ""));
+}
+
+export func visits_endpoint(p) {
+  let url = "";
+  let targets = get(p, "targets", []);
+  if (targets != null) {
+    let i = 0;
+    while (i < len(targets)) {
+      let note = str(get(targets[i], "note", ""));
+      if (len(url) == 0) {
+        let dom = first_group(note, VISIT_DOMAIN_RE, 0);
+        if (len(dom) > 0) {
+          if (substr(dom, 0, 4) == "http") { url = dom; } else { url = "https://" + dom; }
+        }
+      }
+      i = i + 1;
+    }
+  }
+  // 部署参数有两个来源：项目级 deploy，以及 target 自己的 deploy / target 根上的
+  // ssh_run_args（老数据与手工导入的目标把参数放在根上，没有嵌套 deploy）。
+  // 只看嵌套 deploy 会把 lume-showcase 这类「域名和 PIN 都在 target 根上」的站点
+  // 误判为未配置，访客页上直接消失。
+  let pin = "";
+  let specs = [get(p, "deploy", {})];
+  if (targets != null) {
+    let i = 0;
+    while (i < len(targets)) {
+      push(specs, get(targets[i], "deploy", {}));
+      push(specs, targets[i]);
+      i = i + 1;
+    }
+  }
+  let j = 0;
+  while (j < len(specs)) {
+    if (len(pin) == 0) { pin = first_group(str(get(specs[j], "ssh_run_args", "")), VISIT_PIN_RE, 1); }
+    j = j + 1;
+  }
+  return { url: url, pin: pin };
+}
+
+// 可选的项目级显式配置：老站点（如 lume-blog）没有标准的 /api/visits，
+// 但自己的后台接口能返回访客汇总。配置优先于「note 域名 + *_VISIT_PIN」约定。
+//   visits: { url, path, auth: "basic"|"pin", user, pass, format: "lume-blog" }
+export func visits_override(p) {
+  let vc = get(p, "visits", null);
+  if (vc == null) { return null; }
+  if (len(trim(str(get(vc, "url", "")))) == 0) { return null; }
+  return vc;
+}
+
+func normalize_lume_blog_visits(out) {
+  let days = [];
+  let src = get(out, "days", []);
+  let i = 0;
+  while (i < len(src)) {
+    push(days, { d: str(get(src[i], "date", "")), pv: int(get(src[i], "count", 0)) });
+    i = i + 1;
+  }
+  return {
+    total: int(get(out, "total", 0)),
+    today: int(get(out, "today", 0)),
+    uv: int(get(out, "unique_visitors", 0)),
+    days: days,
+    recent: [],
+  };
+}
+
+export func project_visits(id) {
+  let p = store.get_project(id);
+  if (p == null) { return { status: 404, body: { ok: false, error: "项目不存在" } }; }
+  let vc = visits_override(p);
+  let url = "";
+  let pin = "";
+  let path = "/api/visits";
+  let auth = "pin";
+  let user = "";
+  let pass = "";
+  let format = "";
+  if (vc != null) {
+    url = trim(str(get(vc, "url", "")));
+    path = str(get(vc, "path", "/api/visits"));
+    if (len(path) == 0) { path = "/api/visits"; }
+    auth = lower(str(get(vc, "auth", "pin")));
+    user = str(get(vc, "user", ""));
+    pass = str(get(vc, "pass", ""));
+    format = str(get(vc, "format", ""));
+  } else {
+    let ep = visits_endpoint(p);
+    url = str(get(ep, "url", ""));
+    pin = str(get(ep, "pin", ""));
+  }
+  if (len(url) == 0) { return { status: 200, body: { configured: false } }; }
+  if (auth == "basic") {
+    if (len(user) == 0 or len(pass) == 0) { return { status: 200, body: { configured: false } }; }
+  } else if (len(pin) == 0) {
+    return { status: 200, body: { configured: false } };
+  }
+
+  let full = url + path;
+  let hdrs = { "Accept": "application/json" };
+  if (auth == "basic") {
+    put(hdrs, "Authorization", "Basic " + base64_encode(user + ":" + pass));
+  } else {
+    if (contains(full, "?")) { full = full + "&pin=" + pin; } else { full = full + "?pin=" + pin; }
+  }
+  let r = http_get(full, { headers: hdrs, timeout: 8, allow_private: true, max_bytes: 262144 });
+  if (not bool(get(r, "ok", false))) {
+    return {
+      status: 200,
+      body: { configured: true, online: false, url: url, error: "上游不可达: " + str(get(r, "err", "")) },
+    };
+  }
+  let code = int(get(r, "status", 0));
+  if (code < 200 or code >= 300) {
+    let snip = trim(str(get(r, "body", "")));
+    if (len(snip) > 200) { snip = substr(snip, 0, 200) + "…"; }
+    return {
+      status: 200,
+      body: {
+        configured: true, online: false, url: url,
+        error: "上游 HTTP " + str(code) + "（服务未就绪或 nginx 反代故障）: " + snip,
+      },
+    };
+  }
+  let out = store.parse_json(str(get(r, "body", "")), null);
+  // lume 的自定义路由如果把 { status, headers, body } 整个返回，代理拿到的
+  // JSON 会多包一层 body；拆掉再读 total/today，否则卡片有站点没数字。
+  if (out != null) {
+    let inner = get(out, "body", null);
+    if (inner != null) {
+      let km = try(() => keys(inner));
+      if (km.err == null) { out = inner; }
+    }
+  }
+  if (out == null) {
+    return {
+      status: 200,
+      body: { configured: true, online: false, url: url, error: "上游响应解析失败" },
+    };
+  }
+  // lume-core 的 standalone server 对自定义路由固定回 200，PIN 拒绝只能写在
+  // 响应体的 status/error 里；别把它当在线数据（否则前端会显示 0）。
+  let biz = int(get(out, "status", 0));
+  let emsg = trim(str(get(out, "error", "")));
+  if (biz >= 400 or len(emsg) > 0) {
+    if (len(emsg) == 0) { emsg = "status " + str(biz); }
+    return {
+      status: 200,
+      body: { configured: true, online: false, url: url, error: "上游返回业务错误: " + emsg },
+    };
+  }
+  // 老站点的返回体字段不一样，统一成前端要的 total/today/uv/days。
+  if (format == "lume-blog") {
+    out = normalize_lume_blog_visits(out);
+  }
+  put(out, "configured", true);
+  put(out, "online", true);
+  // 域名回传只用于展示（前端卡片标题）；PIN 不在这里，也不会出现在任何响应里。
+  put(out, "url", url);
+  return { status: 200, body: out };
+}
+
+// ---------- LLM 配置与诊断 ----------
+//
+// 配置住在 settings 表的 "llm" 键里（与 cicdkit 的 llm.json 等价）。
+// api_key 永不回传：GET 只给 api_key_set；PUT 收到空值或掩码 = 不修改。
+

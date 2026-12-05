@@ -1,0 +1,89 @@
+// api_core.lume
+
+import "store.lume" as store;
+import "redact.lume" as redact;
+import "exec.lume" as exec;
+import "jobs.lume" as jobs;
+import "api_llm.lume" as llm;
+
+export func health() {
+  let st_ok = true;
+  let err = "";
+  let r = try(() => store.init());
+  if (r.err != null) { st_ok = false; err = str(r.err); }
+  let alive = false;
+  let are = try(() => exec.alive());
+  if (are.err == null) { alive = bool(are.ok); }
+  // runner 连不上时别再报 200：这个字段就是给面板/监控看的。
+  let up_status = 0;
+  if (alive) { up_status = 200; }
+  return {
+    ok: st_ok and alive,
+    service: "cicdkit-lume",
+    upstream: exec.runner_base(),
+    upstream_status: up_status,
+    runner_ok: alive,
+    store_ok: st_ok,
+    version: { version: "native", mode: "lume-control-plane" },
+    error: err,
+  };
+}
+
+export func meta() {
+  return {
+    service: "cicdkit-lume",
+    upstream: exec.runner_base(),
+    mode: "native",
+    runner_ok: exec.alive(),
+    work_dir: jobs.work_dir(),
+    llm: llm.llm_get(),
+  };
+}
+
+// ---------- 总览 ----------
+
+export func overview() {
+  let ps = store.list_projects("", 500, 0);
+  let rs = store.list_runs("", 200, 0);
+  let ds = store.list_deployments("", 200, 0);
+  let projects = get(ps, "projects", []);
+  let runs = get(rs, "runs", []);
+  let deployments = get(ds, "deployments", []);
+
+  let running = 0;
+  let failed = 0;
+  let i = 0;
+  while (i < len(runs)) {
+    let st = str(get(runs[i], "status", ""));
+    if (st == "running" or st == "queued") { running = running + 1; }
+    if (st == "failed" or st == "canceled") { failed = failed + 1; }
+    i = i + 1;
+  }
+
+  let recent_runs = [];
+  i = 0;
+  while (i < len(runs) and i < 8) { push(recent_runs, runs[i]); i = i + 1; }
+  let recent_deps = [];
+  i = 0;
+  while (i < len(deployments) and i < 8) { push(recent_deps, deployments[i]); i = i + 1; }
+  let redacted = [];
+  i = 0;
+  while (i < len(projects) and i < 8) { push(redacted, redact.redact_project(projects[i])); i = i + 1; }
+
+  return {
+    ok: true,
+    upstream: exec.runner_base(),
+    connected: exec.alive(),
+    projects: int(get(ps, "total", len(projects))),
+    runs: int(get(rs, "total", len(runs))),
+    deployments: int(get(ds, "total", len(deployments))),
+    running: running,
+    failed: failed,
+    recent_runs: recent_runs,
+    recent_deployments: recent_deps,
+    recent_projects: redacted,
+  };
+}
+
+// ---------- 项目 ----------
+

@@ -73,6 +73,7 @@ server {
 
 import "src/app_api.lume" as api;
 import "src/store.lume" as store;
+import "src/store_legacy.lume" as legacy;
 import "src/guard.lume" as guard;
 import "src/access.lume" as access;
 import "src/redact.lume" as redact;
@@ -87,7 +88,7 @@ import "src/jobs.lume" as jobs;
 store.init();
 a2a.init();
 agent.init();
-let lc_imp = store.import_legacy();
+let lc_imp = legacy.import_legacy();
 if (get(lc_imp, "imported", false)) {
   print("legacy import: " + stringify(lc_imp));
 }
