@@ -155,6 +155,13 @@ export func redact_project(p) {
       i = i + 1;
     }
   }
+
+  // 项目级访客接口配置（老站点走自己的后台接口）里的 Basic 口令同样不能进浏览器。
+  let vis = get(copy, "visits", null);
+  if (vis != null) {
+    let pw = str(get(vis, "pass", ""));
+    if (len(pw) > 0) { put(vis, "pass", MASK); }
+  }
   return copy;
 }
 
@@ -319,6 +326,15 @@ export func merge_secrets(incoming, stored) {
         }
       }
       i = i + 1;
+    }
+  }
+
+  let vis = get(p, "visits", null);
+  if (vis != null) {
+    let pw = str(get(vis, "pass", ""));
+    if (len(pw) == 0 or pw == MASK) {
+      let ov = get(old, "visits", null);
+      if (ov != null) { put(vis, "pass", str(get(ov, "pass", ""))); }
     }
   }
   return p;

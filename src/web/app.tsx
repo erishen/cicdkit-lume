@@ -376,8 +376,8 @@ type Notice = { id: string; kind: 'ok' | 'err'; text: string }
 
 // ---------- 访客统计 ----------
 //
-// 数据来自各站点自己的 /api/visits?pin=（owner-only，PIN 门禁），控制面只做
-// 代理、不落库。三类状态：
+// 数据来自各站点自己的访客接口（标准 /api/visits?pin= 或项目级 visits 配置），
+// 控制面只做代理、不落库。三类状态：
 //   configured:false           没配公网域名/PIN → 这一页不显示该站点
 //   configured:true, online:false 站点不可达/业务错误 → 断线卡片 + 原因
 //   configured:true, online:true  正常数据（总访问/今日/UV/近 7 天/最近访客）
@@ -547,7 +547,7 @@ function VisitsPage({ role }: { role: string }) {
         <div>
           <h1>访客统计</h1>
           <p className="muted">
-            数据来自各站点自己的 <code>/api/visits</code>（PIN 门禁）；控制面只代理，不落库。
+            数据来自各站点自己的访客接口（只读凭据）；控制面只代理，不落库。
           </p>
         </div>
         <button className="btn" onClick={load} disabled={loading}>
