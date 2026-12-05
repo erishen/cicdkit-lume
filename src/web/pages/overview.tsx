@@ -27,7 +27,7 @@ export function OverviewPage({ role }: { role: string }) {
 
   useEffect(() => {
     load()
-    const t = window.setInterval(load, 15000)
+    const t = window.setInterval(() => { if (!document.hidden) load() }, 15000)
     return () => window.clearInterval(t)
   }, [load])
 

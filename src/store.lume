@@ -42,6 +42,13 @@ export func fmt_iso(ts) { return strftime("%Y-%m-%dT%H:%M:%S%z", ts); }
 // sql_write 的路径模式用 SQLITE_OPEN_READWRITE（不会自动建库），所以先落一个
 // 空文件再建表。CREATE TABLE IF NOT EXISTS 是幂等的，每次启动都跑一遍。
 
+// 健康检查只验证库能打开且 schema 在，不再每次 mkdir + 建表 + 读整份 store.db。
+export func ping() {
+  let r = try(() => sql_query(db(), "SELECT 1 AS ok FROM projects LIMIT 1", []));
+  if (r.err != null) { return { ok: false, error: str(r.err) }; }
+  return { ok: true, error: "" };
+}
+
 export func init() {
   mkdir(data_dir());
   mkdir(log_dir());
@@ -233,6 +240,19 @@ export func list_runs(project_id, limit, offset) {
     i = i + 1;
   }
   return { runs: out, total: total };
+}
+
+// 总览的计数不能从「最近 200 条」里数：运行超过 200 条后 running/failed 会少算。
+export func run_stats() {
+  // 一次查询同时拿总数与两个状态计数；分开查会多开两次 SQLite 连接。
+  let rows = sql_query(db(),
+    "SELECT COUNT(*) AS n, " +
+    "COALESCE(SUM(CASE WHEN status = 'running' OR status = 'queued' THEN 1 ELSE 0 END), 0) AS running, " +
+    "COALESCE(SUM(CASE WHEN status = 'failed' OR status = 'canceled' THEN 1 ELSE 0 END), 0) AS failed " +
+    "FROM runs", []);
+  let row = {};
+  if (len(rows) > 0) { row = rows[0]; }
+  return { total: int(get(row, "n", 0)), running: int(get(row, "running", 0)), failed: int(get(row, "failed", 0)) };
 }
 
 export func get_run(id) {
@@ -602,6 +622,33 @@ export func get_release(id) {
   let rows = sql_query(db(), "SELECT json FROM releases WHERE id = ?", [str(id)]);
   if (len(rows) == 0) { return null; }
   return parse_json(get(rows[0], "json", ""), null);
+}
+
+// 项目列表批量取每个项目的最新发布，避免 N 个项目开 N 次 SQLite 连接。
+export func latest_releases(ids) {
+  let ph = [];
+  let params = [];
+  let i = 0;
+  while (i < len(ids)) {
+    push(ph, "?");
+    push(params, str(ids[i]));
+    i = i + 1;
+  }
+  if (len(ph) == 0) { return {}; }
+  let rows = sql_query(db(),
+    "SELECT project_id, json FROM (" +
+    "SELECT project_id, json, ROW_NUMBER() OVER (PARTITION BY project_id ORDER BY created_ts DESC, id DESC) AS rn " +
+    "FROM releases WHERE project_id IN (" + join(ph, ",") + ")) WHERE rn = 1",
+    params);
+  let out = {};
+  i = 0;
+  while (i < len(rows)) {
+    let pid = str(get(rows[i], "project_id", ""));
+    let rel = parse_json(get(rows[i], "json", ""), null);
+    if (len(pid) > 0 and rel != null) { put(out, pid, rel); }
+    i = i + 1;
+  }
+  return out;
 }
 
 export func latest_release(project_id) {

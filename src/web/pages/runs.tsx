@@ -518,7 +518,7 @@ export function RunsPage({ role }: { role: string }) {
   // 有活动运行时自动刷新列表。
   useEffect(() => {
     if (!runs.some((r) => r.status === 'running' || r.status === 'queued')) return
-    const t = window.setInterval(load, 4000)
+    const t = window.setInterval(() => { if (!document.hidden) load() }, 4000)
     return () => window.clearInterval(t)
   }, [runs, load])
 

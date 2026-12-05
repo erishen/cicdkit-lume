@@ -14,11 +14,16 @@ import "api_visits.lume" as visits;
 export func project_list(q, limit, offset) {
   let page = store.list_projects(q, limit, offset);
   let items = get(page, "projects", []);
-  let out = [];
+  let ids = [];
   let i = 0;
+  while (i < len(items)) { push(ids, str(get(items[i], "id", ""))); i = i + 1; }
+  let rels = store.latest_releases(ids);
+  let out = [];
+  i = 0;
   while (i < len(items)) {
     let copy = redact.redact_project(items[i]);
-    let rel = release.latest(str(get(copy, "id", "")));
+    let id = str(get(copy, "id", ""));
+    let rel = get(rels, id, null);
     if (rel != null) { put(copy, "last_release", rel); }
     // 只回一个布尔：这个项目配没配访客统计（域名 + PIN）。访客页据此决定
     // 要不要发代理请求——9 个项目全发会撞上按 IP 限流，也白拉 6 个未配置的。
