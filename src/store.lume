@@ -75,7 +75,7 @@ func new_id(prefix) {
   return str(prefix) + "-" + str(now()) + "-" + str(int(get(g_seq, "n", 0)));
 }
 
-func id_free(table, prefix) {
+export func id_free(table, prefix) {
   let i = 0;
   while (i < 20) {
     let id = new_id(prefix);
@@ -95,7 +95,7 @@ export func parse_json(text, fallback) {
   return r.ok;
 }
 
-func count_of(sql, params) {
+export func count_of(sql, params) {
   let rows = sql_query(db(), sql, params);
   if (len(rows) == 0) { return 0; }
   return int(get(rows[0], "n", 0));
@@ -915,103 +915,3 @@ export func empty() {
     count_of("SELECT COUNT(*) AS n FROM runs", []) == 0;
 }
 
-export func import_legacy() {
-  if (not empty()) { return { imported: false, reason: "store 非空，跳过导入" }; }
-
-  let base = data_dir();
-  let raw = read_file(base + "/store.json");
-  // 注意：env() 未设置时返回 null，不能直接 get(null, ...) —— 会在启动时抛
-  // "get() expects a map or list and a key"，表现为「服务起不来」。
-  if (raw == null) {
-    let alt = env("CICD_LEGACY_STORE");
-    if (alt != null and len(trim(str(alt))) > 0) { raw = read_file(trim(str(alt))); }
-  }
-  let projects = 0;
-  let runs = 0;
-  let deployments = 0;
-
-  if (raw != null) {
-    let data = parse_json(str(raw), null);
-    if (data != null) {
-      let ps = get(data, "projects", []);
-      let i = 0;
-      while (i < len(ps)) {
-        let p = ps[i];
-        if (len(str(get(p, "id", ""))) == 0) { put(p, "id", id_free("projects", "proj")); }
-        ensure_created(p, "created_at", "updated_at");
-        put_project(p, true);
-        projects = projects + 1;
-        i = i + 1;
-      }
-
-      let rs = get(data, "runs", []);
-      let j = 0;
-      while (j < len(rs)) {
-        let r = rs[j];
-        if (len(str(get(r, "id", ""))) == 0) { put(r, "id", id_free("runs", "run")); }
-        let id = str(get(r, "id", ""));
-        let log = str(get(r, "log", ""));
-        if (len(log) > 0) { write_log(id, log); }
-        // log 不留在 json 里（库里只存元数据，日志走文件）
-        let slim = {};
-        let ks = keys(r);
-        let k = 0;
-        while (k < len(ks)) {
-          if (ks[k] != "log") { put(slim, ks[k], get(r, ks[k], null)); }
-          k = k + 1;
-        }
-        ensure_created(slim, "created_at", "started_at");
-        put_run(slim);
-        runs = runs + 1;
-        j = j + 1;
-      }
-
-      let ds = get(data, "deployments", []);
-      let m = 0;
-      while (m < len(ds)) {
-        let d = ds[m];
-        if (len(str(get(d, "id", ""))) == 0) { put(d, "id", id_free("deployments", "dep")); }
-        ensure_created(d, "created_at", "created_at");
-        put_deployment(d);
-        deployments = deployments + 1;
-        m = m + 1;
-      }
-    }
-  }
-
-  let kbraw = read_file(base + "/kb.json");
-  let kb_n = 0;
-  if (kbraw != null) {
-    let kb = parse_json(str(kbraw), null);
-    if (kb != null) {
-      // kb.json 有两种历史形状：[...] 与 {"entries": [...]}。get(list, "entries")
-      // 会报 "list index must be a number"，所以先用 try 探一下是不是 map。
-      let entries = kb;
-      let probe = try(() => get(kb, "entries", null));
-      if (probe.err == null and probe.ok != null) { entries = probe.ok; }
-      let i2 = 0;
-      while (i2 < len(entries)) {
-        let e = entries[i2];
-        ensure_created(e, "created_at", "adopted_at");
-        put_kb(e);
-        kb_n = kb_n + 1;
-        i2 = i2 + 1;
-      }
-    }
-  }
-
-  return { imported: true, projects: projects, runs: runs, deployments: deployments, kb: kb_n };
-}
-
-// 导入的记录里 created_at 等字段由 cicdkit 写过；缺了就按当前时间补一个，
-// 保证前端「时间」列不会出现空值（排序只用整数列，不依赖这里）。
-func ensure_created(obj, created_key, updated_key) {
-  let ca = str(get(obj, "created_at", ""));
-  if (len(ca) == 0) {
-    put(obj, created_key, fmt_iso(now()));
-  }
-  let ua = str(get(obj, updated_key, ""));
-  if (len(ua) == 0) {
-    put(obj, updated_key, str(get(obj, created_key, "")));
-  }
-}

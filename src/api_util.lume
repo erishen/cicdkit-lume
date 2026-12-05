@@ -1,0 +1,48 @@
+// api_util.lume
+
+
+export func sget(m, k, def) {
+  if (m == null) { return def; }
+  let v = get(m, k, null);
+  if (v == null) { return def; }
+  return v;
+}
+
+export func s(v, def) {
+  if (v == null) { return def; }
+  let t = str(v);
+  if (len(t) == 0) { return def; }
+  return t;
+}
+
+export func clamp_int(v, def, lo, hi) {
+  let n = int(v);
+  if (n < lo) { n = lo; }
+  if (n > hi) { n = hi; }
+  if (n == 0) { return def; }
+  return n;
+}
+
+export func parse_body(raw) {
+  if (raw == null) { return {}; }
+  let t = str(raw);
+  if (len(t) == 0) { return {}; }
+  let p = try(() => json(t));
+  if (p.err != null) { return null; }
+  return p.ok;
+}
+
+// ---------- 健康 / 元信息 ----------
+
+
+export func has_env(k) {
+  let v = env(k);
+  if (v == null) { return false; }
+  return len(trim(str(v))) > 0;
+}
+
+export func env_str(k) {
+  let v = env(k);
+  if (v == null) { return ""; }
+  return trim(str(v));
+}

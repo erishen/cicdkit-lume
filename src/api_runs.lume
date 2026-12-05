@@ -1,0 +1,200 @@
+// api_runs.lume
+
+import "store.lume" as store;
+import "redact.lume" as redact;
+import "jobs.lume" as jobs;
+import "exec.lume" as exec;
+import "api_util.lume" as util;
+import "api_llm.lume" as llm;
+
+export func run_list(project_id, limit, offset) {
+  let page = store.list_runs(project_id, limit, offset);
+  return { runs: get(page, "runs", []), total: int(get(page, "total", 0)) };
+}
+
+export func run_get(id) {
+  let r = jobs.sync(id);
+  if (r == null) { return { status: 404, body: { ok: false, error: "运行不存在: " + str(id) } }; }
+  return { status: 200, body: r };
+}
+
+// 日志尾：顺手把状态同步一次（前端只轮询这一个端点）。
+export func run_log(id, from) {
+  let t = jobs.tail(id, from);
+  if (t == null) { return { status: 404, body: { ok: false, error: "运行不存在: " + str(id) } }; }
+  let r = get(t, "run", {});
+  // 日志里可能带 --build-arg LLM_API_KEY=... / -e *_VISIT_PIN=... 这类真值，
+  // 发给浏览器前统一脱敏（磁盘上的原件不动，排障去看文件）。
+  put(r, "log", redact.mask_log(str(get(t, "log", ""))));
+  put(r, "log_len", get(t, "log_len", 0));
+  put(r, "reset", get(t, "reset", false));
+  put(r, "truncated", get(t, "truncated", false));
+  if (bool(get(t, "truncated", false))) {
+    let why = "日志超过 16 MiB（read_file 上限），无法通过接口读取";
+    if (len(str(get(t, "log", ""))) > 0) { why = "日志超过 16 MiB（read_file 上限），这里只显示前 16 MiB"; }
+    put(r, "log_note", why + "；完整内容在控制面日志目录：" + store.run_log_path(id));
+  }
+  return { status: 200, body: r };
+}
+
+// 归档列表：CICD_RUN_KEEP 裁掉的运行搬到了这里，随时可以恢复。
+export func run_archive(limit) {
+  let entries = store.list_archive(limit);
+  return { status: 200, body: { entries: entries, total: len(entries) } };
+}
+
+// 从归档恢复一条运行（连日志一起搬回 logs/）。
+export func run_restore(id) {
+  let r = store.restore_run(id);
+  if (not get(r, "ok", false)) {
+    return { status: 404, body: { ok: false, error: str(get(r, "err", "归档里没有这个运行")) } };
+  }
+  return { status: 200, body: { ok: true, restored: str(id), log_bytes: int(get(r, "log_bytes", 0)) } };
+}
+
+// 发布版本列表：前端"回滚到任意一版"用（去重后的历史镜像）。
+export func deploy_versions(id, target) {
+  let p = store.get_project(id);
+  if (p == null) { return { status: 404, body: { ok: false, error: "项目不存在: " + str(id) } }; }
+  let entries = store.deploy_versions(id, target, 100);
+  return { status: 200, body: { ok: true, entries: entries, total: len(entries) } };
+}
+
+export func run_cancel(id) {
+  let c = jobs.cancel(id);
+  if (not get(c, "ok", false)) { return { status: 400, body: { ok: false, error: str(get(c, "err", "")) } }; }
+  return { status: 200, body: { ok: true, canceled: str(id) } };
+}
+
+export func run_clear() {
+  let n = store.clear_runs();
+  return { status: 200, body: { ok: true, deleted: int(n) } };
+}
+
+// ---------- 部署历史 ----------
+
+// ---------- 云环境（只读） ----------
+//
+// 这里只做两件事：
+// 1. 按 ssh_host 把项目/target/最近部署聚合起来，给前端一个「云环境」视图。
+// 2. 对某个已配置的主机跑一条写死的只读快照命令（docker ps + k3s kubectl 查询）。
+// 不接受自由命令，也不通过 Web 暴露交互式 shell。
+
+
+func error_keyword(log) {
+  let lines = split(log, "\n");
+  let i = 0;
+  while (i < len(lines)) {
+    let l = trim(str(lines[i]));
+    let lo = lower(l);
+    if (contains(lo, "error") or contains(lo, "failed") or contains(lo, "no such") or contains(lo, "denied")) {
+      if (len(l) > 120) { return substr(l, 0, 120); }
+      return l;
+    }
+    i = i + 1;
+  }
+  return "";
+}
+
+func last_stage(run) {
+  let st = get(run, "stages", null);
+  if (st == null or len(st) == 0) { return ""; }
+  let i = len(st) - 1;
+  return str(get(get(st, i, {}), "name", ""));
+}
+
+// 诊断是唯一会把日志发到外部模型、并且同步阻塞 worker 的动作：
+// 每人每分钟最多 3 次（同一 run 的重复诊断命中缓存，不计入）。计数器放
+// settings 里，重启后最坏多放行 3 次，不值得为此建表。
+func diag_rate_ok() {
+  let ts = now();
+  let raw = store.get_setting("diag_rate");
+  let prev = "";
+  if (raw != null) { prev = str(raw); }
+  let keep = [];
+  for (part in split(prev, ",")) {
+    let t = int(trim(str(part)));
+    if (t > 0 and t > ts - 60) { push(keep, t); }
+  }
+  if (len(keep) >= 3) { return false; }
+  push(keep, ts);
+  store.put_setting("diag_rate", join(keep, ","));
+  return true;
+}
+
+export func run_diagnose(id) {
+  let r = jobs.sync(id);
+  if (r == null) { return { status: 404, body: { ok: false, error: "运行不存在: " + str(id) } }; }
+  let old = get(r, "diagnosis", null);
+  if (old != null) {
+    // 已经诊断过：直接复用，不重复计费（cicdkit 的行为也是这个）
+    if (len(util.s(get(old, "analysis", ""), "")) > 0) {
+      return { status: 200, body: { analysis: str(get(old, "analysis", "")), run_id: str(id), cached: true } };
+    }
+  }
+  if (not diag_rate_ok()) {
+    return { status: 429, body: { ok: false, error: "AI 诊断触发过于频繁（每分钟最多 3 次），请稍后再试" } };
+  }
+  let cfg = llm.llm_raw();
+  if (not bool(get(cfg, "enabled", false))) {
+    return { status: 400, body: { ok: false, error: "LLM 未启用，请先到设置页配置并启用" } };
+  }
+  let tail = store.read_log_tail(id, 0, 8000);
+  // 送给模型的日志同样先脱敏：诊断不需要真密钥，也不能把它发到第三方端点。
+  let log = redact.mask_log(str(get(tail, "log", "")));
+  let kw = error_keyword(log);
+  let stage = last_stage(r);
+  let proj = str(get(r, "project_id", ""));
+  let sig = proj + "|" + stage + "|" + kw;
+  let hit = store.kb_by_signature(sig);
+  if (hit != null) {
+    let text = str(get(hit, "diagnosis", ""));
+    store.patch_run(id, { diagnosis: { analysis: text, adopted: bool(get(hit, "adopted", false)), cached_from_kb: true, signature: sig } });
+    return { status: 200, body: { analysis: text, run_id: str(id), cached: true, cached_from_kb: true, similar: [hit] } };
+  }
+  let user_prompt = "项目：" + str(get(r, "project_name", proj)) + "\n阶段：" + stage + "\n镜像：" + str(get(r, "image_ref", "")) + "\n状态：" + str(get(r, "status", "")) + "\n\n构建/发布日志（已截断）：\n" + log + "\n\n请用中文回答：最可能的根因是什么？给出 1-3 条可执行的修复步骤。不要泛泛而谈。";
+  let sys = util.s(get(cfg, "system", ""), "你是一名资深 CI/CD 与容器运维工程师，回答要短、具体、可执行。");
+  let c = llm.chat(cfg, sys, user_prompt, 150, 0);
+  if (not get(c, "ok", false)) {
+    return { status: 502, body: { ok: false, error: "模型调用失败：" + str(get(c, "err", "")) } };
+  }
+  let text = str(get(c, "text", ""));
+  store.patch_run(id, { diagnosis: { analysis: text, adopted: false, rejected: false, signature: sig, error_keyword: kw, stage: stage } });
+  return { status: 200, body: { analysis: text, run_id: str(id), cached: false, signature: sig, error_keyword: kw } };
+}
+
+// 采纳：把结论写进知识库，下次同签名失败直接复用（省一次模型调用）。
+export func run_adopt(id, raw) {
+  let body = util.parse_body(raw);
+  if (body == null) { body = {}; }
+  let adopt = bool(get(body, "adopt", true));
+  let r = store.get_run(id);
+  if (r == null) { return { status: 404, body: { ok: false, error: "运行不存在: " + str(id) } }; }
+  let diag = get(r, "diagnosis", null);
+  if (diag == null) { return { status: 400, body: { ok: false, error: "这条运行还没有诊断结果" } }; }
+  if (not adopt) {
+    put(diag, "rejected", true);
+    put(diag, "adopted", false);
+    store.patch_run(id, { diagnosis: diag });
+    return { status: 200, body: { ok: true, rejected: true } };
+  }
+  let entry = {
+    project_id: str(get(r, "project_id", "")),
+    project_name: str(get(r, "project_name", "")),
+    stage: str(get(diag, "stage", "")),
+    signature: str(get(diag, "signature", "")),
+    error_keyword: str(get(diag, "error_keyword", "")),
+    error_excerpt: substr(str(get(diag, "error_keyword", "")), 0, 200),
+    diagnosis: str(get(diag, "analysis", "")),
+    run_id: str(id),
+    adopted: true,
+    adopted_count: 1,
+    adopted_at: store.fmt_iso(now()),
+  };
+  let w = store.put_kb(entry);
+  if (not get(w, "ok", false)) { return { status: 500, body: { ok: false, error: str(get(w, "err", "")) } }; }
+  put(diag, "adopted", true);
+  put(diag, "rejected", false);
+  store.patch_run(id, { diagnosis: diag });
+  return { status: 200, body: { ok: true, adopted: true, kb_id: str(get(entry, "id", "")) } };
+}

@@ -1,0 +1,29 @@
+// api_kb.lume
+
+import "store.lume" as store;
+import "api_util.lume" as util;
+
+export func kb_list(q, limit) {
+  return store.list_kb(q, limit);
+}
+
+export func kb_add(raw) {
+  let body = util.parse_body(raw);
+  if (body == null) { return { status: 400, body: { ok: false, error: "请求体不是合法 JSON" } }; }
+  if (len(trim(util.s(get(body, "diagnosis", ""), ""))) == 0) {
+    return { status: 400, body: { ok: false, error: "diagnosis 为必填" } };
+  }
+  let w = store.put_kb(body);
+  if (not get(w, "ok", false)) { return { status: 500, body: { ok: false, error: str(get(w, "err", "")) } }; }
+  return { status: 200, body: { ok: true, id: str(get(body, "id", "")) } };
+}
+
+export func kb_delete(id) {
+  let n = store.delete_kb(id);
+  if (int(n) == 0) { return { status: 404, body: { ok: false, error: "条目不存在: " + str(id) } }; }
+  return { status: 200, body: { ok: true, deleted: str(id) } };
+}
+
+// ---------- SSH 兜底值（表单预填用）----------
+// 只回答「有没有配」，不回传私钥路径本身：路径本身不是密钥，但也没必要让
+// 浏览器知道（前端只需要判断「这栏能不能留空」）。

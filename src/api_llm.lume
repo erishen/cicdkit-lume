@@ -1,0 +1,169 @@
+// api_llm.lume
+
+import "store.lume" as store;
+import "secrets.lume" as secrets;
+import "redact.lume" as redact;
+import "api_util.lume" as util;
+import "exec.lume" as exec;
+
+export func llm_raw() {
+  let cfg = store.get_setting("llm");
+  if (cfg == null) {
+    return { enabled: false, base_url: "https://api.deepseek.com", model: "deepseek-chat", system: "", api_key: "", api_key_ref: "", api_key_set: false };
+  }
+  let ref = util.s(get(cfg, "api_key_ref", ""), "");
+  let plain = util.s(get(cfg, "api_key", ""), "");
+  if (len(ref) > 0) {
+    // 密钥只存 .data/secrets/llm_api_key，store.db 与备份里不再有明文。
+    let r = secrets.resolve(ref);
+    if (get(r, "ok", false)) {
+      put(cfg, "api_key", str(get(r, "value", "")));
+    } else {
+      put(cfg, "api_key", "");
+      put(cfg, "api_key_error", str(get(r, "err", "LLM 密钥读取失败")));
+    }
+  } else if (len(plain) > 0) {
+    // 老库迁移：把 settings 里的明文搬到 secret 文件，再清掉 settings 里的副本。
+    let name = "llm_api_key";
+    let w = secrets.write_secret(name, plain);
+    if (get(w, "ok", false)) {
+      put(cfg, "api_key_ref", "secret:" + name);
+      put(cfg, "api_key", "");
+      put(cfg, "api_key_set", true);
+      store.put_setting("llm", cfg);
+      put(cfg, "api_key", plain);
+    }
+  }
+  if (get(cfg, "api_key_set", null) == null) {
+    put(cfg, "api_key_set", len(util.s(get(cfg, "api_key", ""), "")) > 0);
+  }
+  return cfg;
+}
+
+export func llm_get() {
+  let c = llm_raw();
+  return {
+    enabled: bool(get(c, "enabled", false)),
+    base_url: util.s(get(c, "base_url", ""), ""),
+    model: util.s(get(c, "model", ""), ""),
+    system: util.s(get(c, "system", ""), ""),
+    api_key_set: len(util.s(get(c, "api_key", ""), "")) > 0,
+  };
+}
+
+export func llm_put(raw) {
+  let body = util.parse_body(raw);
+  if (body == null) { return { status: 400, body: { ok: false, error: "请求体不是合法 JSON" } }; }
+  let cur = llm_raw();
+  let key = util.s(get(body, "api_key", ""), "");
+  let ref = util.s(get(cur, "api_key_ref", ""), "");
+  if (len(key) > 0 and key != redact.masked()) {
+    let w = secrets.write_secret("llm_api_key", key);
+    if (not get(w, "ok", false)) {
+      return { status: 500, body: { ok: false, error: "写入 LLM 密钥失败：" + str(get(w, "err", "")) } };
+    }
+    ref = "secret:llm_api_key";
+  } else if (len(ref) == 0) {
+    // 老库可能只读了明文还没迁移：先落到 secret 文件，再写配置。
+    let old = util.s(get(cur, "api_key", ""), "");
+    if (len(old) > 0) {
+      let w2 = secrets.write_secret("llm_api_key", old);
+      if (not get(w2, "ok", false)) {
+        return { status: 500, body: { ok: false, error: "写入 LLM 密钥失败：" + str(get(w2, "err", "")) } };
+      }
+      ref = "secret:llm_api_key";
+    }
+  }
+  let cfg = {
+    enabled: bool(get(body, "enabled", false)),
+    base_url: util.s(get(body, "base_url", get(cur, "base_url", "")), ""),
+    model: util.s(get(body, "model", get(cur, "model", "")), ""),
+    system: util.s(get(body, "system", get(cur, "system", "")), ""),
+    api_key_ref: ref,
+    api_key_set: len(ref) > 0,
+  };
+  let w = store.put_setting("llm", cfg);
+  if (not get(w, "ok", false)) { return { status: 500, body: { ok: false, error: str(get(w, "err", "")) } }; }
+  return { status: 200, body: llm_get() };
+}
+
+func chat_url(cfg) {
+  let base = util.s(get(cfg, "base_url", "https://api.deepseek.com"), "");
+  if (len(base) > 1 and substr(base, len(base) - 1) == "/") { base = substr(base, 0, len(base) - 1); }
+  // 末段比较的长度必须等于字面量的字符数：之前这里写 len-9 / len-4，
+  // 拿的是「含前一字符的 9/4 位尾巴」，永远不相等，于是 base 已经带 /v1
+  // 时又拼了一次 /v1 → 网关收到 /v1/v1/chat/completions 回 404。
+  if (len(base) >= 17 and substr(base, len(base) - 17) == "/chat/completions") { return base; }
+  if (len(base) >= 3 and substr(base, len(base) - 3) == "/v1") { return base + "/chat/completions"; }
+  return base + "/v1/chat/completions";
+}
+
+export func chat(cfg, sys_prompt, user_prompt, secs, max_tokens) {
+  let key = util.s(get(cfg, "api_key", ""), "");
+  if (len(key) == 0) { return { ok: false, status: 0, text: "", err: "未配置 api_key" }; }
+  let hdrs = { "Content-Type": "application/json", "Authorization": "Bearer " + key };
+  let msgs = [{ role: "user", content: user_prompt }];
+  if (len(sys_prompt) > 0) { msgs = [{ role: "system", content: sys_prompt }, { role: "user", content: user_prompt }]; }
+  let payload = {
+    model: util.s(get(cfg, "model", "deepseek-chat"), "deepseek-chat"),
+    messages: msgs,
+    temperature: 0.2,
+  };
+  if (max_tokens > 0) { put(payload, "max_tokens", max_tokens); }
+  let o = { headers: hdrs, timeout: secs, max_bytes: 4194304, body: stringify(payload), allow_private: true };
+  let r = null;
+  let re = try(() => http_post(chat_url(cfg), o));
+  if (re.err != null) { return { ok: false, status: 0, text: "", err: str(re.err) }; }
+  r = re.ok;
+  let code = int(get(r, "status", 0));
+  let data = null;
+  let raw = get(r, "body", "");
+  if (raw != null and len(str(raw)) > 0) {
+    let p = try(() => json(str(raw)));
+    if (p.err == null) { data = p.ok; }
+  }
+  if (code < 200 or code >= 300) {
+    let msg = "HTTP " + str(code);
+    if (data != null) {
+      let e = get(get(data, "error", null), "message", "");
+      if (len(str(e)) > 0) { msg = msg + "：" + str(e); }
+    }
+    return { ok: false, status: code, text: "", err: msg };
+  }
+  if (data == null) { return { ok: false, status: code, text: "", err: "返回不是 JSON" }; }
+  let choices = get(data, "choices", null);
+  if (choices == null or len(choices) == 0) { return { ok: false, status: code, text: "", err: "返回里没有 choices" }; }
+  let msg = get(get(choices, 0, {}), "message", {});
+  return { ok: true, status: code, text: str(get(msg, "content", "")), err: "" };
+}
+
+// 供 Text2SQL / Agent 页复用同一份 LLM 配置与 HTTP 调用路径。
+// 只读查询同样要受 enabled 控制，避免「诊断没开、Agent 却在偷偷调模型」。
+export func llm_chat(sys_prompt, user_prompt, secs, max_tokens) {
+  let cfg = llm_raw();
+  if (not bool(get(cfg, "enabled", false))) {
+    return { ok: false, status: 0, text: "", err: "LLM 未启用，请先到设置页配置并启用" };
+  }
+  return chat(cfg, sys_prompt, user_prompt, secs, max_tokens);
+}
+
+export func llm_test(raw) {
+  let body = util.parse_body(raw);
+  if (body == null) { body = {}; }
+  let cfg = llm_raw();
+  // 允许表单里现填的密钥/地址直接测，不用先保存
+  let k = util.s(get(body, "api_key", ""), "");
+  if (len(k) > 0 and k != redact.masked()) { put(cfg, "api_key", k); }
+  let b = util.s(get(body, "base_url", ""), "");
+  if (len(b) > 0) { put(cfg, "base_url", b); }
+  let m = util.s(get(body, "model", ""), "");
+  if (len(m) > 0) { put(cfg, "model", m); }
+  // 60s：网关对部分模型的排队/冷启动会超过 30s，30s 时客户端先超时，
+  // 只能看到一个没有意义的 HTTP 0（上游其实已经 200 了）。
+  let r = chat(cfg, "", "回复两个字：可用", 60, 0);
+  if (not get(r, "ok", false)) { return { status: 200, body: { ok: false, error: str(get(r, "err", "")) } }; }
+  return { status: 200, body: { ok: true, reply: str(get(r, "text", "")) } };
+}
+
+// 错误行提取：日志里第一条含 error/failed 的行，截断到 120 字。
+// 这是 signature 的原料——同类失败要能被认成「同类」。

@@ -1,0 +1,445 @@
+// api_projects.lume
+
+import "store.lume" as store;
+import "redact.lume" as redact;
+import "validate.lume" as validate;
+import "exec.lume" as exec;
+import "jobs.lume" as jobs;
+import "generate.lume" as generate;
+import "release.lume" as release;
+import "secrets.lume" as secrets;
+import "api_util.lume" as util;
+import "api_visits.lume" as visits;
+
+export func project_list(q, limit, offset) {
+  let page = store.list_projects(q, limit, offset);
+  let items = get(page, "projects", []);
+  let out = [];
+  let i = 0;
+  while (i < len(items)) {
+    let copy = redact.redact_project(items[i]);
+    let rel = release.latest(str(get(copy, "id", "")));
+    if (rel != null) { put(copy, "last_release", rel); }
+    // 只回一个布尔：这个项目配没配访客统计（域名 + PIN）。访客页据此决定
+    // 要不要发代理请求——9 个项目全发会撞上按 IP 限流，也白拉 6 个未配置的。
+    let ve = visits.visits_endpoint(items[i]);
+    let vc = visits.visits_override(items[i]);
+    let legacy_ok = len(str(get(ve, "url", ""))) > 0 and len(str(get(ve, "pin", ""))) > 0;
+    put(copy, "visits_configured", legacy_ok or vc != null);
+    push(out, copy);
+    i = i + 1;
+  }
+  return { projects: out, total: int(get(page, "total", len(out))) };
+}
+
+export func project_get(id) {
+  let p = store.get_project(id);
+  if (p == null) { return { status: 404, body: { ok: false, error: "项目不存在: " + str(id) } }; }
+  let copy = redact.redact_project(p);
+  let rel = release.latest(str(id));
+  if (rel != null) { put(copy, "last_release", rel); }
+  return { status: 200, body: copy };
+}
+
+// 保存：整份替换（与 cicdkit 的 PUT 语义一致）。
+// 顺序很重要——先校验、再回填机密、最后落库；漏掉 merge_secrets 就会
+// 把前端回传的 "********" 当成真口令存进去，下次构建 docker login 直接失败。
+export func project_put(id, raw) {
+  let body = util.parse_body(raw);
+  if (body == null) { return { status: 400, body: { ok: false, error: "请求体不是合法 JSON" } }; }
+  if (get(body, "id", null) == null) { put(body, "id", str(id)); }
+  let stored = store.get_project(id);
+  let incoming = body;
+  if (stored != null) { incoming = redact.merge_secrets(body, stored); }
+  let err = validate.check_project(incoming, jobs.work_dir());
+  if (len(err) > 0) { return { status: 400, body: { ok: false, error: err } }; }
+  let old_ts = 0;
+  if (stored != null) { old_ts = int(get(stored, "created_ts", 0)); }
+  if (old_ts > 0) { put(incoming, "created_ts", old_ts); }
+  if (len(str(get(incoming, "created_at", ""))) == 0) { put(incoming, "created_at", store.fmt_iso(now())); }
+  put(incoming, "updated_at", store.fmt_iso(now()));
+  let w = try(() => store.put_project(incoming, stored == null));
+  if (w.err != null) { return { status: 500, body: { ok: false, error: str(w.err) } }; }
+  return { status: 200, body: redact.redact_project(store.get_project(id)) };
+}
+
+// 新建：id 由前端给（或从 name 推），重名直接拒。
+export func project_create(raw) {
+  let body = util.parse_body(raw);
+  if (body == null) { return { status: 400, body: { ok: false, error: "请求体不是合法 JSON" } }; }
+  let id = trim(util.s(get(body, "id", ""), ""));
+  let name = trim(util.s(get(body, "name", ""), ""));
+  if (len(name) == 0) { return { status: 400, body: { ok: false, error: "name 为必填" } }; }
+  if (len(id) == 0) {
+    // id 会出现在容器名、run id 里，只保留 [A-Za-z0-9-_.]，其余换 -
+    let keep = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_.";
+    let out = "";
+    let i = 0;
+    while (i < len(name)) {
+      let ch = substr(name, i, 1);
+      if (contains(keep, ch)) { out = out + ch; } else { out = out + "-"; }
+      i = i + 1;
+    }
+    id = out;
+  }
+  if (store.project_exists(id)) { return { status: 409, body: { ok: false, error: "项目已存在: " + id } }; }
+  put(body, "id", id);
+  return project_put(id, stringify(body));
+}
+
+export func project_delete(id) {
+  if (not store.project_exists(id)) { return { status: 404, body: { ok: false, error: "项目不存在: " + str(id) } }; }
+  let c = store.delete_project_cascade(id);
+  return { status: 200, body: { ok: true, deleted: str(id), cascade: c } };
+}
+
+// 扫描：把工作目录下「像项目」的目录列出来，用它们的 Dockerfile / manifest 预填表单。
+export func project_scan(dir) {
+  let root = trim(util.s(dir, ""));
+  if (len(root) == 0) { root = jobs.work_dir(); }
+  let err = validate.check_path("dir", jobs.work_dir(), root);
+  if (len(err) > 0) { return { status: 400, body: { ok: false, error: err } }; }
+  let entries = files(root);
+  let out = [];
+  let i = 0;
+  while (i < len(entries)) {
+    let e = str(entries[i]);
+    if (len(e) > 0 and substr(e, len(e) - 1) == "/") {
+      let raw_name = substr(e, 0, len(e) - 1);
+      let path = root;
+      if (substr(path, len(path) - 1) == "/") { path = path + raw_name; } else { path = path + "/" + raw_name; }
+      let kids = files(path);
+      let dockerfile = "";
+      let has_git = false;
+      let manifests = 0;
+      let j = 0;
+      while (j < len(kids)) {
+        let k = str(kids[j]);
+        if (k == "Dockerfile" or k == "dockerfile") { dockerfile = path + "/" + k; }
+        if (k == ".git/") { has_git = true; }
+        if (k == "deploy/" or k == "k8s/" or k == "chart/" or k == "charts/") { manifests = manifests + 1; }
+        j = j + 1;
+      }
+      if (len(dockerfile) > 0 or manifests > 0) {
+        push(out, {
+          id: raw_name,
+          name: raw_name,
+          path: path,
+          dockerfile: dockerfile,
+          has_git: has_git,
+          has_manifests: manifests > 0,
+          exists: store.project_exists(raw_name),
+        });
+      }
+    }
+    i = i + 1;
+  }
+  return { status: 200, body: { ok: true, root: root, candidates: out } };
+}
+
+// ---------- webhook（外部 CI 触发）----------
+
+// 与 cicdkit 一致：webhook 不参与角色闸门（它是机器调用），靠自己的 key 校验；
+// 未设置 CICD_HOOK_KEY 时直接拒绝，避免「忘了配 = 谁都能触发构建」。
+// 注意变量名不能含 SECRET/TOKEN（Lume 的 env() 会屏蔽那类名字）。
+export func webhook(id, raw, secret) {
+  let want = util.env_str("CICD_HOOK_KEY");
+  if (len(want) == 0) { return { status: 503, body: { ok: false, error: "webhook 未启用：请设置 CICD_HOOK_KEY" } }; }
+  if (str(secret) != want) { return { status: 401, body: { ok: false, error: "secret 校验失败" } }; }
+  if (len(trim(str(id))) == 0) { return { status: 400, body: { ok: false, error: "缺少项目 id" } }; }
+  let p = store.get_project(id);
+  if (p == null) { return { status: 404, body: { ok: false, error: "项目不存在: " + str(id) } }; }
+
+  let body = util.parse_body(raw);
+  if (body == null) { body = {}; }
+  let method = trim(str(get(body, "method", "")));
+  if (len(method) > 0 and not validate.method_ok(method)) {
+    return { status: 400, body: { ok: false, error: "非法的部署方式覆盖: " + method } };
+  }
+  let tag = trim(str(get(body, "tag", "")));
+  if (not validate.tag_ok(tag)) {
+    return { status: 400, body: { ok: false, error: "非法的 tag: " + tag } };
+  }
+  let tn = trim(str(get(body, "target", "")));
+  let rd = validate.resolve_deploy(p, tn, method);
+  if (not get(rd, "ok", false)) { return { status: 400, body: { ok: false, error: str(get(rd, "err", "目标不存在")) } }; }
+  // webhook 是机器入口，没有人工确认这一步：生产目标必须走整体发布链路。
+  // 不能在 hook 里塞 confirm_prod=true 绕过 human_admin。
+  let env = validate.target_env(get(rd, "spec", {}), str(get(rd, "target", "")));
+  if (env == "prod") {
+    return { status: 403, body: { ok: false, error: "生产目标不接受 webhook 自动发布，请走整体发布并人工确认" } };
+  }
+
+  let opts = {
+    trigger: "webhook",
+    tag: tag,
+    method: method,
+    target: tn,
+    port: trim(str(get(body, "port", ""))),
+    image_ref: trim(str(get(body, "image_ref", ""))),
+  };
+  let r = jobs.start(p, "pipeline", opts);
+  if (not get(r, "ok", false)) { return { status: 400, body: { ok: false, error: str(get(r, "err", "")) } }; }
+  return {
+    status: 202,
+    body: { ok: true, run_id: str(get(r, "run_id", "")), image_ref: str(get(r, "image_ref", "")) },
+  };
+}
+
+// ---------- 脚手架生成（补 Dockerfile / k8s 清单）----------
+
+// apply=false 只预览（前端把内容摆出来让人确认），apply=true 才写盘并回写项目配置。
+export func project_generate(id, do_apply) {
+  let p = store.get_project(id);
+  if (p == null) { return { status: 404, body: { ok: false, error: "项目不存在: " + str(id) } }; }
+  let pl = generate.plan(p, jobs.work_dir());
+  if (not get(pl, "ok", false)) { return { status: 400, body: { ok: false, error: str(get(pl, "err", "")) } }; }
+  if (not do_apply) { return { status: 200, body: pl }; }
+  let res = generate.apply(p, jobs.work_dir());
+  if (not get(res, "ok", false)) { return { status: 500, body: { ok: false, error: str(get(res, "err", "")) } }; }
+  if (not get(res, "needs_any", false)) {
+    return { status: 200, body: { ok: true, needs_any: false, message: "Dockerfile 与 k8s 清单均已存在，无需生成" } };
+  }
+  return { status: 200, body: { ok: true, needs_any: true, plan: res } };
+}
+
+// ---------- 动作 ----------
+
+// action: build | pipeline | validate | probe
+export func project_action(id, action, raw) {
+  let p = store.get_project(id);
+  if (p == null) { return { status: 404, body: { ok: false, error: "项目不存在: " + str(id) } }; }
+  let body = util.parse_body(raw);
+  if (body == null) { body = {}; }
+
+  if (action == "validate") {
+    let err = validate.check_project(p, jobs.work_dir());
+    let rd = validate.resolve_deploy(p, "", "");
+    return {
+      status: 200,
+      body: {
+        ok: len(err) == 0,
+        error: err,
+        methods: validate.methods(),
+        target: str(get(rd, "target", "")),
+        deploy_ok: get(rd, "ok", false),
+        deploy_error: str(get(rd, "err", "")),
+      },
+    };
+  }
+
+  if (action == "probe") {
+    return probe_run(p, body);
+  }
+
+  if (action == "build" or action == "pipeline") {
+    let opts = {
+      trigger: action,
+      target: str(get(body, "target", "")),
+      port: str(get(body, "port", "")),
+      image_ref: str(get(body, "image_ref", "")),
+    };
+    let r = jobs.start(p, action, opts);
+    if (not get(r, "ok", false)) { return { status: 400, body: { ok: false, error: str(get(r, "err", "")) } }; }
+    return { status: 200, body: { ok: true, run_id: str(get(r, "run_id", "")), image_ref: str(get(r, "image_ref", "")) } };
+  }
+
+  return { status: 400, body: { ok: false, error: "未知动作: " + str(action) } };
+}
+
+// ---------- 整体发布链路 ----------
+
+export func project_release_plan(id) {
+  let p = store.get_project(id);
+  if (p == null) { return { status: 404, body: { ok: false, error: "项目不存在: " + str(id) } }; }
+  let pl = release.plan(p);
+  return {
+    status: 200,
+    body: {
+      ok: true,
+      project_id: str(get(p, "id", "")),
+      project_name: str(get(p, "name", "")),
+      stages: get(pl, "stages", []),
+      warnings: get(pl, "warnings", []),
+      configured: int(get(pl, "configured", 0)),
+    },
+  };
+}
+
+export func project_release_start(id, raw, actor) {
+  let p = store.get_project(id);
+  if (p == null) { return { status: 404, body: { ok: false, error: "项目不存在: " + str(id) } }; }
+  let body = util.parse_body(raw);
+  if (body == null) { body = {}; }
+  let r = release.start(p, body, actor);
+  if (not get(r, "ok", false)) {
+    return {
+      status: 400,
+      body: { ok: false, error: str(get(r, "err", "整体发布启动失败")), release: get(r, "release", null) },
+    };
+  }
+  return { status: 200, body: { ok: true, release: get(r, "release", null) } };
+}
+
+export func project_release_list(id, limit) {
+  let p = store.get_project(id);
+  if (p == null) { return { status: 404, body: { ok: false, error: "项目不存在: " + str(id) } }; }
+  let r = release.list(id, limit);
+  return { status: 200, body: r };
+}
+
+export func release_get(id) {
+  let rel = release.detail(id);
+  if (rel == null) { return { status: 404, body: { ok: false, error: "发布链路不存在: " + str(id) } }; }
+  return { status: 200, body: { ok: true, release: rel } };
+}
+
+export func release_advance(id, raw, actor) {
+  let body = util.parse_body(raw);
+  if (body == null) { body = {}; }
+  let r = release.advance(id, body, actor);
+  if (not get(r, "ok", false)) {
+    return {
+      status: 409,
+      body: { ok: false, error: str(get(r, "err", "推进失败")), release: get(r, "release", null) },
+    };
+  }
+  return { status: 200, body: { ok: true, release: get(r, "release", null) } };
+}
+
+export func release_cancel(id, actor) {
+  let r = release.cancel(id, actor);
+  if (not get(r, "ok", false)) {
+    return {
+      status: 409,
+      body: { ok: false, error: str(get(r, "err", "取消失败")), release: get(r, "release", null) },
+    };
+  }
+  return { status: 200, body: { ok: true, release: get(r, "release", null) } };
+}
+
+export func project_deploy(id, raw) {
+  let p = store.get_project(id);
+  if (p == null) { return { status: 404, body: { ok: false, error: "项目不存在: " + str(id) } }; }
+  let body = util.parse_body(raw);
+  if (body == null) { body = {}; }
+  let opts = {
+    trigger: "deploy",
+    target: str(get(body, "target", "")),
+    method: str(get(body, "method", "")),
+    port: trim(str(get(body, "port", ""))),
+    image_ref: str(get(body, "image_ref", "")),
+  };
+  let r = jobs.start(p, "deploy", opts);
+  if (not get(r, "ok", false)) { return { status: 400, body: { ok: false, error: str(get(r, "err", "")) } }; }
+  return {
+    status: 200,
+    body: { ok: true, run_id: str(get(r, "run_id", "")), image_ref: str(get(r, "image_ref", "")), target: str(get(r, "target", "")) },
+  };
+}
+
+// 回滚发布：取同目标上上一个成功发布的镜像，重新下发一次。
+// 走和 deploy 一样的路径（jobs.start），所以审批闸门、argv 拼装、日志、知识库全都复用。
+export func project_rollback(id, raw) {
+  let p = store.get_project(id);
+  if (p == null) { return { status: 404, body: { ok: false, error: "项目不存在: " + str(id) } }; }
+  let body = util.parse_body(raw);
+  if (body == null) { body = {}; }
+  let want_target = str(get(body, "target", ""));
+  let want_image = trim(str(get(body, "image_ref", "")));
+  let prev = {};
+  if (len(want_image) > 0) {
+    // 指定版本时只认这个项目发布历史里真实出现过的镜像：
+    // 回滚不该变成"随便发一个镜像"的旁路。
+    let versions = store.deploy_versions(id, want_target, 200);
+    let found = false;
+    let seen_target = "";
+    for (v in versions) {
+      if (str(get(v, "image_ref", "")) == want_image) { found = true; seen_target = str(get(v, "target", "")); }
+    }
+    if (not found) {
+      return { status: 400, body: { ok: false, error: "镜像不在该项目的发布历史里: " + want_image } };
+    }
+    // "当前这版"取历史里最新的那条：last_deploy 可能为空（例如库是导入/手写的）
+    let cur_img = "";
+    if (len(versions) > 0) { cur_img = str(get(versions[0], "image_ref", "")); }
+    prev = { ok: true, image_ref: want_image, target: seen_target, current_image: cur_img };
+  } else {
+    prev = store.prev_deploy(id, want_target);
+    if (not bool(get(prev, "ok", false))) {
+      return { status: 400, body: { ok: false, error: str(get(prev, "err", "没有可回滚的发布")) } };
+    }
+  }
+  // 没有 targets 的项目，resolve_deploy 会把默认目标命名为 "deploy"；
+  // 这个字面名字不能当 targets 里的成员再查一次（会 400「未找到发布目标」），
+  // 所以回滚时把它还原成"走默认 deploy 配置"。
+  let rtarget = str(get(prev, "target", ""));
+  if (rtarget == "deploy") { rtarget = ""; }
+  let r = jobs.start(p, "deploy", {
+    trigger: "rollback",
+    target: rtarget,
+    method: "",
+    port: trim(str(get(body, "port", ""))),
+    image_ref: str(get(prev, "image_ref", "")),
+  });
+  if (not get(r, "ok", false)) { return { status: 400, body: { ok: false, error: str(get(r, "err", "")) } }; }
+  return {
+    status: 200,
+    body: {
+      ok: true,
+      run_id: str(get(r, "run_id", "")),
+      image_ref: str(get(r, "image_ref", "")),
+      target: str(get(r, "target", "")),
+      rolled_back_from: str(get(prev, "current_image", "")),
+    },
+  };
+}
+
+// 探测：控制面直接发 HTTP，不经 runner（runner 不装 curl，也不需要）。
+// 支持 probe.url 或 body.urls（多地址时逐个试，返回 results）。
+func probe_run(p, body) {
+  let urls = get(body, "urls", null);
+  let one = trim(util.s(get(body, "url", ""), ""));
+  if (len(one) == 0) { one = trim(util.s(get(get(p, "probe", {}), "url", ""), "")); }
+  let list = [];
+  if (urls != null) {
+    let i = 0;
+    while (i < len(urls)) { push(list, str(urls[i])); i = i + 1; }
+  }
+  if (len(list) == 0 and len(one) > 0) { push(list, one); }
+  if (len(list) == 0) { return { status: 400, body: { ok: false, error: "没有可探测的地址（配置 probe.url 或传 url/urls）" } }; }
+
+  let results = [];
+  let i = 0;
+  while (i < len(list)) {
+    let u = str(list[i]);
+    let t0 = now();
+    let r = null;
+    let re = try(() => http_get(u, { timeout: 8, max_bytes: 65536, allow_private: true }));
+    let code = 0;
+    let err = "";
+    if (re.err == null) {
+      code = int(get(re.ok, "status", 0));
+      err = str(get(re.ok, "err", ""));
+    } else {
+      err = str(re.err);
+    }
+    let ms = int((now() - t0) * 1000);
+    let st = "down";
+    if (code >= 200 and code < 400) { st = "up"; }
+    push(results, { url: u, status: st, status_code: code, latency_ms: ms, error: err });
+    i = i + 1;
+  }
+  let first = get(results, 0, {});
+  return {
+    status: 200,
+    body: {
+      ok: str(get(first, "status", "down")) == "up",
+      probe: first,
+      results: results,
+    },
+  };
+}
+
+// ---------- 运行 ----------
+
