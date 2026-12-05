@@ -294,6 +294,10 @@ export func build_steps(p, tag) {
   if (len(ctx) == 0) { ctx = "."; }
   push(argv, ctx);
 
+  // 显式走 BuildKit：单平台时 `--platform linux/amd64` 在 arm64 宿主上
+  // legacy builder 会让中间层架构对不上（Step 5/21 ... platform does not match），
+  // 跨架构构建直接失败。BuildKit 会按目标平台解析每个 stage。
+  put(env, "DOCKER_BUILDKIT", "1");
   let step = { label: "build", argv: argv, timeout_s: 2400 };
   if (len(keys(env)) > 0) { put(step, "env", env); }
   push(steps, step);
