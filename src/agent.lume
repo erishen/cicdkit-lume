@@ -58,63 +58,138 @@ func duration_sec(run) {
   return b - a;
 }
 
+func append_all(dst, src) {
+  for (x in src) { push(dst, x); }
+  return dst;
+}
+
+// Lume 的 sql_query 单次最多回 200 行；要 300 条运行就必须翻页，
+// 否则同步表会静默停在 200 条，和 schema 里写的数据窗口对不上。
+func fetch_projects(want) {
+  let out = [];
+  let off = 0;
+  while (len(out) < want) {
+    let page = store.list_projects("", 200, off);
+    let arr = jlist(page, "projects");
+    append_all(out, arr);
+    if (len(arr) == 0 or len(out) >= int(get(page, "total", 0))) { break; }
+    off = off + len(arr);
+  }
+  return out;
+}
+
+func fetch_runs(want) {
+  let out = [];
+  let off = 0;
+  while (len(out) < want) {
+    let page = store.list_runs("", 200, off);
+    let arr = jlist(page, "runs");
+    append_all(out, arr);
+    if (len(arr) == 0 or len(out) >= int(get(page, "total", 0))) { break; }
+    off = off + len(arr);
+  }
+  return out;
+}
+
+func fetch_deployments(want) {
+  let out = [];
+  let off = 0;
+  while (len(out) < want) {
+    let page = store.list_deployments("", 200, off);
+    let arr = jlist(page, "deployments");
+    append_all(out, arr);
+    if (len(arr) == 0 or len(out) >= int(get(page, "total", 0))) { break; }
+    off = off + len(arr);
+  }
+  return out;
+}
+
 // 每次查询前重建：数据量小（几百行），比维护增量同步简单，也不会读到旧状态。
+// 1100 条记录逐条 sql_write 每次都要开一次库，实测接近 1 秒；这里按 50 行
+// 一批拼多行 INSERT，既避开 SQLite 变量上限，也把开库次数降到 20 多次。
+func bulk_upsert(table, cols, rows) {
+  let i = 0;
+  while (i < len(rows)) {
+    let values = [];
+    let params = [];
+    let j = i;
+    while (j < len(rows) and j < i + 50) {
+      let marks = [];
+      for (v in rows[j]) {
+        push(marks, "?");
+        push(params, v);
+      }
+      push(values, "(" + join(marks, ",") + ")");
+      j = j + 1;
+    }
+    let sql = "INSERT OR REPLACE INTO " + table + " (" + cols + ") VALUES " + join(values, ",");
+    let r = try(() => sql_write(store.db(), sql, params));
+    if (r.err != null) { return { ok: false, err: str(r.err) }; }
+    i = j;
+  }
+  return { ok: true, err: "" };
+}
+
 export func sync() {
   sql_write(store.db(), "DELETE FROM agent_projects WHERE 1=1");
   sql_write(store.db(), "DELETE FROM agent_runs WHERE 1=1");
   sql_write(store.db(), "DELETE FROM agent_deployments WHERE 1=1");
 
-  let ps = jlist(store.list_projects("", 500, 0), "projects");
+  let ps = fetch_projects(500);
+  let prows = [];
   for (p in ps) {
-    sql_write(store.db(),
-      "INSERT OR REPLACE INTO agent_projects (id, name, branch, primary_target, created_at, updated_at) VALUES (?,?,?,?,?,?)",
-      [
-        s(get(p, "id", ""), ""),
-        s(get(p, "name", ""), ""),
-        s(get(p, "branch", ""), ""),
-        s(get(p, "primary_target", ""), ""),
-        s(get(p, "created_at", ""), ""),
-        s(get(p, "updated_at", ""), ""),
-      ]);
+    push(prows, [
+      s(get(p, "id", ""), ""),
+      s(get(p, "name", ""), ""),
+      s(get(p, "branch", ""), ""),
+      s(get(p, "primary_target", ""), ""),
+      s(get(p, "created_at", ""), ""),
+      s(get(p, "updated_at", ""), ""),
+    ]);
   }
+  let r1 = bulk_upsert("agent_projects", "id, name, branch, primary_target, created_at, updated_at", prows);
+  if (not get(r1, "ok", false)) { return r1; }
 
-  let rs = jlist(store.list_runs("", 300, 0), "runs");
+  let rs = fetch_runs(300);
+  let rrows = [];
   for (r in rs) {
-    sql_write(store.db(),
-      "INSERT OR REPLACE INTO agent_runs (id, project_id, project_name, trigger, status, image_ref, created_at, duration_sec, stage_summary) VALUES (?,?,?,?,?,?,?,?,?)",
-      [
-        s(get(r, "id", ""), ""),
-        s(get(r, "project_id", ""), ""),
-        s(get(r, "project_name", ""), ""),
-        s(get(r, "trigger", ""), ""),
-        s(get(r, "status", ""), ""),
-        s(get(r, "image_ref", ""), ""),
-        s(get(r, "created_at", ""), ""),
-        duration_sec(r),
-        stages_text(r),
-      ]);
+    push(rrows, [
+      s(get(r, "id", ""), ""),
+      s(get(r, "project_id", ""), ""),
+      s(get(r, "project_name", ""), ""),
+      s(get(r, "trigger", ""), ""),
+      s(get(r, "status", ""), ""),
+      s(get(r, "image_ref", ""), ""),
+      s(get(r, "created_at", ""), ""),
+      duration_sec(r),
+      stages_text(r),
+    ]);
   }
+  let r2 = bulk_upsert("agent_runs", "id, project_id, project_name, trigger, status, image_ref, created_at, duration_sec, stage_summary", rrows);
+  if (not get(r2, "ok", false)) { return r2; }
 
-  let ds = jlist(store.list_deployments("", 300, 0), "deployments");
+  let ds = fetch_deployments(300);
+  let drows = [];
   for (d in ds) {
     let pr = jmap(d, "probe");
-    sql_write(store.db(),
-      "INSERT OR REPLACE INTO agent_deployments (id, project_id, project_name, method, target, cluster, namespace, image_ref, status, probe_status, probe_url, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
-      [
-        s(get(d, "id", ""), ""),
-        s(get(d, "project_id", ""), ""),
-        s(get(d, "project_name", ""), ""),
-        s(get(d, "method", ""), ""),
-        s(get(d, "target", ""), ""),
-        s(get(d, "cluster", ""), ""),
-        s(get(d, "namespace", ""), ""),
-        s(get(d, "image_ref", ""), ""),
-        s(get(d, "status", ""), ""),
-        s(get(pr, "status", ""), ""),
-        s(get(pr, "url", ""), ""),
-        s(get(d, "created_at", ""), ""),
-      ]);
+    push(drows, [
+      s(get(d, "id", ""), ""),
+      s(get(d, "project_id", ""), ""),
+      s(get(d, "project_name", ""), ""),
+      s(get(d, "method", ""), ""),
+      s(get(d, "target", ""), ""),
+      s(get(d, "cluster", ""), ""),
+      s(get(d, "namespace", ""), ""),
+      s(get(d, "image_ref", ""), ""),
+      s(get(d, "status", ""), ""),
+      s(get(pr, "status", ""), ""),
+      s(get(pr, "url", ""), ""),
+      s(get(d, "created_at", ""), ""),
+    ]);
   }
+  let r3 = bulk_upsert("agent_deployments", "id, project_id, project_name, method, target, cluster, namespace, image_ref, status, probe_status, probe_url, created_at", drows);
+  if (not get(r3, "ok", false)) { return r3; }
+  return { ok: true, err: "" };
 }
 
 func schema_text() {
@@ -426,7 +501,10 @@ export func query(raw) {
     return { status: 429, body: { ok: false, error: "Agent 查询过于频繁（每分钟最多 5 次），请稍后再试" } };
   }
 
-  sync();
+  let sy = sync();
+  if (not get(sy, "ok", false)) {
+    return { status: 500, body: { ok: false, error: "Agent 数据同步失败：" + str(get(sy, "err", "")) } };
+  }
   let sys = "你是 Text2SQL 引擎。只输出一条 SQLite SELECT，单行，不要解释、不要 Markdown、不要分号。";
   let prompt = schema_text() + "\n\n" +
     "约束：\n" +
