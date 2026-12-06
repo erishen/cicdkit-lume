@@ -1,0 +1,59 @@
+name: CI
+
+# 这个仓一直没有 CI：模块语法、TS 类型、整条自测链全靠手工跑，偶发（test_gate
+# 的 relay 期望 410 却拿到 000）也没人统计。这里把它们串成一次构建。
+#
+# 不需要任何 secret：lume 二进制从 erishen/lume 的 release 拉（公开仓），
+# runner 没有外部 Go 依赖，SQLite 在 lume 内建。
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  gate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: runner/go.mod
+          # runner 没有第三方依赖（无 go.sum），关掉模块缓存以免 setup-go 报缺文件
+          cache: false
+
+      - name: Install console deps
+        run: npm ci --no-audit --no-fund
+
+      # 干净 checkout 没有兄弟目录，vendor 会走 release：v0.15.3 + lume-core v0.15.1
+      - name: Syntax check (all .lume modules)
+        run: make check
+
+      - name: Type check (React console)
+        run: make typecheck
+
+      - name: Build console bundle
+        run: make ui
+
+      - name: Unit + chain tests (store / exec / a2a / agent / release / gate / runner)
+        run: make test
+
+      # 失败时把 test_gate 保留的现场（lume.log / store.db）带出来
+      - name: Keep failure evidence
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: gate-failure-evidence
+          path: /tmp/cicdkit-gate-fail-*/*
+          if-no-files-found: ignore
