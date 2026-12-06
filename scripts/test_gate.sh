@@ -57,6 +57,16 @@ cleanup() {
     wait "$LUME2_PID" 2>/dev/null
   fi
   [ -n "${PORT2:-}" ] && for pid in $(lsof -ti tcp:"$PORT2" 2>/dev/null); do kill -9 "$pid" 2>/dev/null; done
+  # 失败时留下现场再删临时目录：这个套件有过偶发（relay 期望 410 却拿到 000），
+  # 日志一被 rm 掉就只剩一行结论，没法判断是 worker 卡住还是端口竞争。
+  if [ "${fail:-0}" != "0" ]; then
+    keep="${TMPDIR:-/tmp}/cicdkit-gate-fail-$(date +%Y%m%d%H%M%S)"
+    mkdir -p "$keep" 2>/dev/null
+    cp "$LOG" "$keep/lume.log" 2>/dev/null || true
+    [ -f "$DATA/store.db" ] && cp "$DATA/store.db" "$keep/store.db" 2>/dev/null
+    [ -n "${LOG2:-}" ] && cp "$LOG2" "$keep/lume-2.log" 2>/dev/null
+    echo "✗ 失败现场已保留：$keep" >&2
+  fi
   rm -rf "$DATA" "$LOG" "${DATA2:-}" "${LOG2:-}"
 }
 trap cleanup EXIT
