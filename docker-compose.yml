@@ -129,10 +129,11 @@ services:
       - ${LEGACY_DATA:-./.data/legacy}:${LEGACY_DATA:-/legacy}:ro
     restart: unless-stopped
 
-  # 腾讯云安全组只开 8080 和 SSH，k3s API 6443 不对外。这里用 SSH 隧道把
-  # 远端 6443 映到 compose 内网的 k3s-tunnel:16443，runner 里的 helm/kubectl
-  # 就能用同一份 kubeconfig 访问；kubeconfig 里 server 写 k3s-tunnel:16443，
-  # 并加 tls-server-name: 127.0.0.1 过 k3s 证书校验。
+  # 有些云主机的安全组不放行 k3s API 6443。这里用 SSH 隧道把远端 6443 映到
+  # compose 内网的 k3s-tunnel:16443，runner 里的 helm/kubectl 就能用同一份
+  # kubeconfig 访问；kubeconfig 里 server 写 k3s-tunnel:16443，并加
+  # tls-server-name: 127.0.0.1 过 k3s 证书校验。
+  # 远端主机与私钥走 .env 的 K3S_TUNNEL_SSH_HOST / K3S_TUNNEL_SSH_KEY。
   k3s-tunnel:
     image: cicdkit-runner:dev
     container_name: cicdkit-k3s-tunnel
@@ -146,10 +147,10 @@ services:
       - -o
       - StrictHostKeyChecking=accept-new
       - -i
-      - ${TENCENT_K3S_SSH_KEY:-/legacy/ssh_tencent_key}
+      - ${K3S_TUNNEL_SSH_KEY:-/legacy/ssh_env_key}
       - -L
       - 0.0.0.0:16443:127.0.0.1:6443
-      - ${TENCENT_K3S_SSH_HOST:-root@your-k3s-host}
+      - ${K3S_TUNNEL_SSH_HOST:-root@your-k3s-host}
     volumes:
       - ${LEGACY_DATA:-./.data/legacy}:/legacy:ro
     # 这个容器只跑 ssh -N 端口转发，不提供 runner 的 8899 健康检查；

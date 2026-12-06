@@ -2,7 +2,7 @@
 # scripts/preflight.sh —— 切换前的「这些配置在你机器上真的能跑吗」体检
 #
 # 迁移过来的项目里，路径/密钥/kubeconfig 都是 cicdkit 容器内的视角
-# （/workspace/...、/app/data/ssh_tencent_key）。控制面换成宿主机 runner 后，
+# （/workspace/...、/app/data/ssh_*_key）。控制面换成宿主机 runner 后，
 # 这些路径必须在你本机上真的存在，否则构建会在第一步就失败。
 #
 # 检查项：

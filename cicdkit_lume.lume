@@ -146,7 +146,7 @@ func body_map(req) {
 
 // 把「请求里指定的目标 / 项目主目标」解析成实际目标，并判断它是不是生产。
 // 直接部署、回滚、webhook 都要先过这一层；否则 operator 可以绕过
-// release 的生产闸门，从旁路直接发到阿里云。
+// release 的生产闸门，从旁路直接发到生产环境。
 func target_info(p, target_name, method_override) {
   let rd = validate.resolve_deploy(p, target_name, method_override);
   if (not get(rd, "ok", false)) {

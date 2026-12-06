@@ -1,6 +1,6 @@
 // src/release.lume — 整体发布链路
 //
-// 一次「整体发布」= 构建一次，然后按 本地 Docker/k3s → 腾讯云测试 → 阿里云生产
+// 一次「整体发布」= 构建一次，然后按 本地 Docker/k3s → 测试 → 生产
 // 的顺序推进。每个阶段都是独立的 runner job（独立日志、独立部署记录），
 // 失败就停在当前阶段，不会继续往后发。
 //
@@ -21,7 +21,7 @@ import "jobs.lume" as jobs;
 let ENV_ORDER = ["local", "test", "prod"];
 
 func stage_env(name, spec) {
-  // 显式 environment 优先；现有目标继续沿用名称推断（腾讯=测试、阿里=生产）。
+  // 显式 environment 优先；没标时按名称里的环境语义词兜底。
   let env = validate.target_env(spec, name);
   if (len(env) > 0) { return env; }
   let method = lower(trim(str(get(spec, "method", ""))));
@@ -40,8 +40,8 @@ func stage_env(name, spec) {
 func env_label(env) {
   if (env == "build") { return "本地构建"; }
   if (env == "local") { return "本地 Docker/k3s"; }
-  if (env == "test") { return "腾讯云测试"; }
-  if (env == "prod") { return "阿里云生产"; }
+  if (env == "test") { return "测试环境"; }
+  if (env == "prod") { return "生产环境"; }
   return "默认发布目标";
 }
 

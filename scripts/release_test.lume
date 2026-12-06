@@ -27,8 +27,8 @@ let p = {
   name: "p-all",
   build: { context: "/tmp" },
   targets: [
-    { name: "阿里云", method: "ssh", environment: "prod", ssh_host: "ali", ssh_probe_port: "8095" },
-    { name: "腾讯云", method: "ssh", environment: "test", ssh_host: "tencent", ssh_probe_port: "8083" },
+    { name: "生产主机", method: "ssh", environment: "prod", ssh_host: "prod-1", ssh_probe_port: "8095" },
+    { name: "测试主机", method: "ssh", environment: "test", ssh_host: "test-1", ssh_probe_port: "8083" },
     { name: "本地-k3s", method: "local-k3s", environment: "" },
   ],
 };
@@ -51,8 +51,8 @@ let p2 = {
   name: "p-miss",
   build: { context: "/tmp" },
   targets: [
-    { name: "阿里云", method: "ssh", environment: "prod", ssh_host: "ali" },
-    { name: "腾讯云", method: "ssh", environment: "test", ssh_host: "tencent" },
+    { name: "生产主机", method: "ssh", environment: "prod", ssh_host: "prod-1" },
+    { name: "测试主机", method: "ssh", environment: "test", ssh_host: "test-1" },
   ],
 };
 let pl2 = release.plan(p2);
@@ -66,23 +66,23 @@ let p3 = {
   id: "p-chain",
   name: "p-chain",
   build: { context: "/tmp" },
-  release_chain: ["阿里云", "腾讯云"],
+  release_chain: ["生产主机", "测试主机"],
   targets: [
-    { name: "阿里云", method: "ssh", environment: "prod", ssh_host: "ali" },
-    { name: "腾讯云", method: "ssh", environment: "test", ssh_host: "tencent" },
+    { name: "生产主机", method: "ssh", environment: "prod", ssh_host: "prod-1" },
+    { name: "测试主机", method: "ssh", environment: "test", ssh_host: "test-1" },
   ],
 };
 let pl3 = release.plan(p3);
 ok("显式链路不插入本地槽位", stage_env(pl3, 1) == "prod");
 ok("显式链路保持顺序", stage_env(pl3, 2) == "test");
-ok("显式链路目标正确", str(get(stage_at(pl3, 1), "target", "")) == "阿里云");
+ok("显式链路目标正确", str(get(stage_at(pl3, 1), "target", "")) == "生产主机");
 
 print("release: apply ports");
-let ap = release.apply_ports(p, get(pl, "stages", []), { "阿里云": "8099" });
+let ap = release.apply_ports(p, get(pl, "stages", []), { "生产主机": "8099" });
 ok("端口合并成功", get(ap, "ok", false));
 let ap_stages = get(ap, "stages", []);
 ok("测试阶段落默认 8080", str(get(get(ap_stages, 2, {}), "port", "")) == "8080");
-let ap2 = release.apply_ports(p, get(pl, "stages", []), { "阿里云": "8099", "腾讯云": "9090" });
+let ap2 = release.apply_ports(p, get(pl, "stages", []), { "生产主机": "8099", "测试主机": "9090" });
 ok("显式端口写回生产阶段", str(get(get(get(ap2, "stages", []), 3, {}), "port", "")) == "8099");
 ok("显式端口写回测试阶段", str(get(get(get(ap2, "stages", []), 2, {}), "port", "")) == "9090");
 
@@ -103,8 +103,8 @@ let ready = {
   status: "ready", current: 1, auto: true, image_ref: "x", requested_by: "tester",
   stages: [
     { env: "build", status: "success", run_id: "r1", target: "", port: "" },
-    { env: "test", status: "success", run_id: "r2", target: "腾讯云", port: "8080" },
-    { env: "prod", status: "pending", target: "阿里云", port: "8099", configured: true },
+    { env: "test", status: "success", run_id: "r2", target: "测试主机", port: "8080" },
+    { env: "prod", status: "pending", target: "生产主机", port: "8099", configured: true },
   ],
   created_ts: now(), updated_ts: now(), error: "",
 };
@@ -119,10 +119,10 @@ ok("ready 链路可以取消", get(cr, "ok", false) and str(get(get(cr, "release
 print("release: first stage prod waits");
 let p_prod = {
   id: "p-prod", name: "p-prod",
-  targets: [{ name: "阿里云生产", environment: "prod", method: "ssh", ssh_host: "10.0.0.3",
+  targets: [{ name: "生产主机-2", environment: "prod", method: "ssh", ssh_host: "10.0.0.3",
     ssh_container: "app", ssh_probe_port: "18095", ssh_container_port: "8080" }],
 };
-let ps = release.start(p_prod, { image_ref: "x", confirm_prod: true, ports: { "阿里云生产": "18095" } }, "tester");
+let ps = release.start(p_prod, { image_ref: "x", confirm_prod: true, ports: { "生产主机-2": "18095" } }, "tester");
 ok("首段生产不直接启动", get(ps, "ok", false) and str(get(get(ps, "release", {}), "status", "")) == "ready"
   and int(get(get(ps, "release", {}), "current", 0)) == -1);
 let ps_self = release.advance(str(get(get(ps, "release", {}), "id", "")), { confirm_prod: true }, "tester");

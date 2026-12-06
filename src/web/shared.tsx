@@ -64,14 +64,14 @@ export type DeployOption = {
 }
 
 // 与后端 validate.target_env 保持同一套规则：显式 environment 优先，
-// 现有目标按名称推断（腾讯云=测试、阿里云=生产）。target 名不在这里重复拼字符串。
+// 没标时按名称里的环境词兜底。target 名不在这里重复拼字符串。
 export function targetEnv(name: string, spec?: Project['deploy']): DeployEnv {
   const explicit = ((((spec as Record<string, unknown>)?.environment || (spec as Record<string, unknown>)?.env || '') as string)).trim().toLowerCase()
   if (['test', 'testing', 'staging'].includes(explicit)) return 'test'
   if (['prod', 'production', 'prd'].includes(explicit)) return 'prod'
   const low = name.toLowerCase()
-  if (low.includes('腾讯') || low.includes('测试') || low.includes('staging')) return 'test'
-  if (low.includes('阿里') || low.includes('生产') || low.includes('线上') || low.includes('正式') ||
+  if (low.includes('测试') || low.includes('staging')) return 'test'
+  if (low.includes('生产') || low.includes('线上') || low.includes('正式') ||
       low.includes('prod') || low.includes('prd')) return 'prod'
   return ''
 }
@@ -94,7 +94,7 @@ export const RELEASE_STATUS_LABEL: Record<string, string> = {
 export const RELEASE_STAGE_SHORT: Record<string, string> = {
   build: '构建',
   local: '本地',
-  test: '腾讯',
+  test: '测试',
   prod: '生产',
   default: '目标',
 }

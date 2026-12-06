@@ -3,7 +3,7 @@
 // 迁移过来的项目里，这些字段是「容器内看到的路径」：
 //   build.context / build.dockerfile       /workspace/lume/lume-crm
 //   deploy.kubeconfig                      /app/data/kubeconfig-cicd
-//   deploy.ssh_key_path / targets[].ssh_key_path   /app/data/ssh_tencent_key
+//   deploy.ssh_key_path / targets[].ssh_key_path   /app/data/ssh_<env>_key
 // 换成宿主机 runner 后，它们必须指向本机真实存在的文件，否则动作在第一步就失败。
 //
 // 用 PATH_MAP 给出「旧前缀:新前缀」的映射，多个映射用逗号分隔：

@@ -5,7 +5,7 @@ import { API, Badge, Spinner, ErrorBox, StatCard, ROLE_LABEL, METHOD_LABEL, PROB
 // ---------- 发布确认 ----------
 
 // 发布/流水线共用：先选目标，再确认端口。
-// 腾讯云测试目标默认 8080（现有 8081/8082 保留）；阿里云生产目标不读配置端口，必须手填。
+// 测试目标默认 8080（现有 8081/8082 保留）；生产目标不读配置端口，必须手填。
 export function DeployModal({
   project,
   action,
