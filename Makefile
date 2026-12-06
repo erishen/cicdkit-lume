@@ -27,7 +27,7 @@ RUNNER_PORT ?= 8899
 # 绝对路径，容器必须按同一路径挂进来才认。
 LEGACY ?= ../cicdkit/data-docker
 
-.PHONY: vendor check ui node_modules runner runner-build run dev stop smoke a2a-demo test plan preflight remap remap-apply sanitize sanitize-apply migrate-args migrate-args-apply secret docker docker-logs docker-down clean
+.PHONY: vendor check ui typecheck node_modules runner runner-build run dev stop smoke a2a-demo test plan preflight remap remap-apply sanitize sanitize-apply migrate-args migrate-args-apply secret docker docker-logs docker-down clean
 
 vendor:
 	@bash scripts/vendor_lume.sh
@@ -42,6 +42,10 @@ node_modules: package.json
 ui: node_modules
 	@./node_modules/.bin/esbuild src/web/app.tsx --bundle --minify --format=esm --jsx=automatic --outfile=www/app.js
 	@echo "✓ www/app.js 已构建"
+
+# esbuild 只转译不做类型检查，TS 错误必须靠 tsc 兜住（否则打出来的包能跑但类型已歪）。
+typecheck: node_modules
+	@./node_modules/.bin/tsc -p tsconfig.json && echo "✓ 类型检查通过"
 
 # runner 在宿主机跑：docker.sock、kubectl、~/.ssh 都是现成的，
 # 也不存在「容器内路径 ≠ 宿主路径」导致 docker build 找不到 context 的问题。
@@ -79,7 +83,7 @@ a2a-demo:
 runner-test:
 	@cd runner && CGO_ENABLED=0 GOWORK=off go test ./... && echo "✓ runner go test 通过"
 
-test: vendor
+test: vendor check typecheck
 	@rm -rf /tmp/lume_test_store && mkdir -p /tmp/lume_test_store/logs && dd if=/dev/zero of=/tmp/lume_test_store/logs/run-big.log bs=1048576 count=17 2>/dev/null
 	@LUME_DATA=/tmp/lume_test_store CICD_AUDIT_KEEP=100 CICD_ENV_AUDIT_KEEP=100 $(LUME) scripts/store_test.lume
 	@rm -rf /tmp/lume_test_exec && LUME_DATA=/tmp/lume_test_exec RUNNER_BASE=http://127.0.0.1:9 $(LUME) scripts/exec_test.lume
