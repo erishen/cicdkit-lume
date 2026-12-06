@@ -109,7 +109,7 @@ handle explicitly:
 | `CICD_WORK_DIR` | `$PWD` | working directory for runs (also the base for `build.context`). The runner only accepts absolute paths; falls back to the process `$PWD` |
 | `CICD_FS_ROOTS` | empty | allowed roots for directory browsing (colon-separated); anything outside is 403 |
 | `CICD_DEFAULT_KUBECONFIG` | empty | fallback kubeconfig for kubectl/helm deploys |
-| `CICD_SSH_USER/PORT/KEY_PATH/CONTAINER/CONTAINER_PORT/PROBE_PORT/RUN_ARGS/COMMAND` | empty | fallbacks for deploy fields |
+| `CICD_SSH_*` | empty | fallback for any SSH deploy field a target leaves blank; the suffix names the field: `USER` / `PORT` / `KEY_PATH` / `CONTAINER` / `CONTAINER_PORT` / `PROBE_PORT` / `RUN_ARGS` / `COMMAND` |
 | `CICD_DEPLOY_APPROVAL` | `off` | `off` / `approve` (needs `human_admin`) / `execute` (needs `agent_operator`) |
 | `CICD_LEGACY_STORE` | empty | import from this store.json instead |
 | `CICD_RUN_KEEP` | `300` | run history retained; older ones are **archived** (not deleted) and can come back via `make restore ID=...` |

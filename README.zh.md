@@ -102,7 +102,7 @@ legacy import: {"imported":true,"projects":6,"runs":200,"deployments":169,"kb":0
 | `CICD_WORK_DIR` | `$PWD` | 运行的工作目录（也是 `build.context` 的基准）。runner 只接受绝对路径，没配时回落到进程的 `$PWD` |
 | `CICD_FS_ROOTS` | 空 | 目录浏览允许根（冒号分隔），越界 403 |
 | `CICD_DEFAULT_KUBECONFIG` | 空 | kubectl/helm 部署的兜底 kubeconfig |
-| `CICD_SSH_USER/PORT/KEY_PATH/CONTAINER/CONTAINER_PORT/PROBE_PORT/RUN_ARGS/COMMAND` | 空 | 部署字段的兜底值 |
+| `CICD_SSH_*` | 空 | target 没配某个 SSH 部署字段时用这里兜底，后缀就是字段名：`USER` / `PORT` / `KEY_PATH` / `CONTAINER` / `CONTAINER_PORT` / `PROBE_PORT` / `RUN_ARGS` / `COMMAND` |
 | `CICD_DEPLOY_APPROVAL` | `off` | `off` / `approve`（需 `human_admin`）/ `execute`（需 `agent_operator`） |
 | `CICD_LEGACY_STORE` | 空 | 导入时改用这个 store.json |
 | `CICD_RUN_KEEP` | `300` | 运行历史保留条数；超出的**归档**（不删除），可用 `make restore ID=...` 恢复 |
