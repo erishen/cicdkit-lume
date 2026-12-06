@@ -26,8 +26,10 @@ CHECK_ONLY=0
 [ "${1:-}" = "--check" ] && CHECK_ONLY=1
 
 # release 兜底用的已发布版本（本地兄弟 checkout 优先，版本以 .vendor-stamp 为准）
-LUME_VERSION="${LUME_VERSION:-v0.13.1}"
-LUME_CORE_TAG="${LUME_CORE_TAG:-v0.13.1}"
+# 与本地实际使用的版本对齐（lume 0.15.3 + lume-core v0.15.1）：干净 checkout
+# 走 release 时会拿到这两个，`make check` 才不会因为库版本落后而挂。
+LUME_VERSION="${LUME_VERSION:-v0.15.3}"
+LUME_CORE_TAG="${LUME_CORE_TAG:-v0.15.1}"
 LUME_REPO="${LUME_REPO:-erishen/lume}"
 LUME_CORE_REPO="${LUME_CORE_REPO:-erishen/lume-core}"
 
