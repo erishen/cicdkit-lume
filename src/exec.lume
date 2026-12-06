@@ -538,7 +538,7 @@ export func deploy_steps(p, spec, ref, opts) {
     }
     if (kubeconfig_missing(spec)) { return { ok: false, steps: [], err: "缺少 kubeconfig（deploy.kubeconfig / KUBECONFIG / CICD_DEFAULT_KUBECONFIG 都为空）" }; }
 
-    // 腾讯云测试环境的 8080 是独占槽位：Helm 部署前先经 SSH 清掉旧 Docker 容器
+    // 测试环境的 8080 是独占槽位：Helm 部署前先经 SSH 清掉旧 Docker 容器
     // 和旧 K8s Service，否则上一版（或 SSH Docker 版）还占着 8080，新 Pod 起不来。
     let env = validate.target_env(spec, "");
     if (env == "test") {

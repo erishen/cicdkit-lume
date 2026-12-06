@@ -195,7 +195,7 @@ export function ReleaseModal({
           <div>
             <h3>整体发布 · {project.name}</h3>
             <div className="muted small">
-              构建一次，按 本地 → 腾讯云测试 → 阿里云生产 串联；生产阶段始终暂停，等人工确认。
+              构建一次，按 本地 → 测试 → 生产 串联；生产阶段始终暂停，等人工确认。
             </div>
           </div>
           <button className="btn ghost" onClick={onClose}>
@@ -249,10 +249,10 @@ export function ReleaseModal({
                 <div className={nextStage.env === 'prod' ? 'notice warn' : 'notice ok'}>
                   {nextStage.env === 'prod'
                     ? role === 'human_admin'
-                      ? '下一阶段是阿里云生产：需要终审角色并再次确认。'
+                      ? '下一阶段是生产：需要终审角色并再次确认。'
                       : canPromote
-                        ? '下一阶段是阿里云生产：点击确认会先切换顶栏到终审，再提交。'
-                        : '下一阶段是阿里云生产：当前账号未被授予终审角色，不能确认。'
+                        ? '下一阶段是生产：点击确认会先切换顶栏到终审，再提交。'
+                        : '下一阶段是生产：当前账号未被授予终审角色，不能确认。'
                     : `下一阶段：${nextStage.label || nextStage.target}。确认后继续。`}
                 </div>
               )}

@@ -84,7 +84,7 @@ legacy import: {"imported":true,"projects":6,"runs":200,"deployments":169,"kb":0
 
 迁移后 cicdkit 的 `data/` 目录只剩存档价值。真实项目里两个必须显式处理的点：
 
-- `lume-crm` 顶层 deploy 是 kubectl 系，原来依赖 cicdkit 容器里的 `CICD_DEFAULT_KUBECONFIG`。
+- 有一个迁移项目顶层 deploy 是 kubectl 系，原来依赖 cicdkit 容器里的 `CICD_DEFAULT_KUBECONFIG`。
   控制面**强制要求 kubeconfig 可解析**（顺序：`deploy.kubeconfig` → `KUBECONFIG` →
   `CICD_DEFAULT_KUBECONFIG`），三者皆空会明确报「缺少 kubeconfig」而不是跑到一半失败。
 - SSH 私钥路径来自旧配置（`/app/data/ssh_*_key`），迁到新部署形态时要改成实际挂载路径。
@@ -124,7 +124,7 @@ legacy import: {"imported":true,"projects":6,"runs":200,"deployments":169,"kb":0
 | `CICDKIT_PEER_SKEW` | `120` | 时间窗（秒），超出即 401 |
 | `CICDKIT_A2A_PUBLIC_URL` | 空 | Agent Card 里对外公告的地址。**Lume 读不到请求头（也就读不到 Host）**，不配就只能拼 `http://127.0.0.1:<LUME_PORT>` |
 | `LUME_BIND` / `LUME_PORT` | `127.0.0.1` / `8096` | 监听地址 |
-| `CICDKIT_BASIC_USER` / `CICDKIT_BASIC_PASS` | `cicd` / 空 | Basic Auth 的用户名与口令（写在 `.env`，`make auth` 读取并生成派生文件）。它会同时保护 `/api/*` 与 `/metrics/cicdkit`：Prometheus 必须配 `basic_auth`（tsm-hub 侧已配好） |
+| `CICDKIT_BASIC_USER` / `CICDKIT_BASIC_PASS` | `cicd` / 空 | Basic Auth 的用户名与口令（写在 `.env`，`make auth` 读取并生成派生文件）。它会同时保护 `/api/*` 与 `/metrics/cicdkit`：Prometheus 必须配 `basic_auth`（监控侧已配好） |
 | `CICDKIT_APPROVER_USER` / `CICDKIT_APPROVER_PASS` | 空 | 可选独立终审 Basic Auth 账号；配置后 `make auth` 会把它写进 `htpasswd` 和 `accounts.json`（`human_admin`）。生产发布要求审批人 ≠ 发起人，单账号部署需要这个账号来推进 |
 | `CICD_DEFAULT_ROLE` | `agent_operator` | 顶栏默认业务角色；`human_admin` 可让单人 `cicd` 账号首次打开就具备生成脚手架/改配置权限。只影响默认值，用户仍可在顶栏切换 |
 
@@ -222,17 +222,17 @@ job 时，控制面把该运行标成 `interrupted`，不会误判成 failed。
 ```text
 build（本地 Docker 构建/推送，产出 image_ref）
   → local（本地 Docker / k3s，可选）
-  → test（腾讯云测试，默认 8080）
-  → prod（阿里云生产，必须人工确认 + 宿主端口）
+  → test（测试环境，默认 8080）
+  → prod（生产环境，必须人工确认 + 宿主端口）
 ```
 
 - 每个阶段是独立 run，失败只停在当前阶段；后续阶段复用同一个 `image_ref`，不重复构建。
 - `auto=true` 时构建/本地/测试成功后自动推进；**生产阶段永远停在 `ready`**，等 `advance` 带 `confirm_prod=true`。
 - `auto=false` 时每段都需要手动 `advance`。
-- 计划优先按目标名识别环境：名称含「腾讯」= 测试，含「阿里」= 生产；`local-k3s`、名称含「本地/local」、`environment: "local"` 或没有 `ssh_host` 的 kubectl/helm 目标识别为本地。
+- 计划优先按 `environment` 标记识别环境；没标时按目标名里的环境语义词兜底（测试/staging → 测试，生产/线上/正式/prod/prd → 生产）。`local-k3s`、名称含「本地/local」、`environment: "local"` 或没有 `ssh_host` 的 kubectl/helm 目标识别为本地。
 - 每个环境默认取一个目标（优先 `primary_target`，否则取第一个）。项目可用 `release_chain: ["目标A", "目标B"]` 显式指定顺序；显式链路不自动补本地/测试/生产槽位。
-- 当前仓库里的项目数据大多没有本地 target，计划会保留「本地阶段未配置，将跳过」的 warning，实际从构建直接进腾讯测试。
-- 构建平台：显式 `build.platforms` 优先；否则只要链路里出现 SSH 远端目标，就默认 `linux/amd64`。顶层 deploy 是本地 k3s、targets 里带腾讯/阿里时，不能沿用本机 arm64 构建。
+- 当前仓库里的项目数据大多没有本地 target，计划会保留「本地阶段未配置，将跳过」的 warning，实际从构建直接进测试阶段。
+- 构建平台：显式 `build.platforms` 优先；否则只要链路里出现 SSH 远端目标，就默认 `linux/amd64`。顶层 deploy 是本地 k3s、targets 里带远端 SSH 目标时，不能沿用本机 arm64 构建。
 - SSH 镜像传输：`ssh_transfer=true` 时本地 tar 使用固定路径并覆盖，远端 `docker load` 后在同一条 SSH 脚本里删除；runner 不需要放行 `rm`。
 - 状态由 `GET /api/releases/:id` 驱动同步：页面每 1.5 秒轮询一次；没有后台线程，页面关掉后链路会停在当前阶段，下次打开再继续。
 - 链路记录落在 `releases` 表，保留条数由 `CICD_RELEASE_KEEP` 控制，只裁终态。
@@ -241,19 +241,20 @@ build（本地 Docker 构建/推送，产出 image_ref）
 
 ### 发布环境与端口
 
-发布目标可以显式标 `environment: "test" | "prod"`；没标时按目标名推断（名称含「腾讯」= 测试，含「阿里」= 生产）。
+发布目标可以显式标 `environment: "test" | "prod"`；没标时按目标名里的环境语义词推断（规则见上）。两者都不命中的目标保持“未知”，生产目标务必写显式标记，不要靠名字猜。
 
-- 测试目标：`ssh_probe_port` 统一取 `8080`（腾讯云只开放 8080，配置里的旧 `8081/8082` 不再沿用）；发布时仍可显式覆盖。
+- 测试目标：`ssh_probe_port` 统一取 `8080`（配置里的旧 `8081/8082` 不再沿用）；发布时仍可显式覆盖。
 - 生产目标：配置里的 `ssh_probe_port` 不作为默认值，`POST /api/projects/:id/deploy`（以及 `pipeline` / `rollback` / webhook）必须传 `port`，否则 400。
 - `ssh_container_port` 是应用容器内监听端口，不属于发布时选择项。
 - 测试环境 `8080` 是独占槽位：SSH Docker 发布前会清掉 publish 8080 的旧容器；k3s Helm 发布前会经 SSH 清掉旧容器并删除所有以 8080 暴露的 K8s Service，保证最新发布的应用拿到 8080。代价是先清后发，新发布失败时旧应用不会自动恢复。
-- 腾讯云 Helm 测试目标需要同时配 `ssh_host` / `ssh_user`，用于释放 8080 上的旧占用。
+- Helm 测试目标需要同时配 `ssh_host` / `ssh_user`，用于经 SSH 释放 8080 上的旧占用。
 
-腾讯云 k3s 的 API 6443 不对外，compose 里的 `k3s-tunnel` 用 SSH 把远端 6443 转到内网
-`k3s-tunnel:16443`，runner 的 `kubectl` / `helm` 通过
-`data-docker/kubeconfig-tencent-k3s.yaml` 访问。该 kubeconfig 的 `server` 写
+当 k3s 的 API 6443 不对外（有些云主机的安全组不放行）时，compose 里的 `k3s-tunnel` 用 SSH
+把远端 6443 转到内网 `k3s-tunnel:16443`，runner 的 `kubectl` / `helm` 通过
+`data-docker/kubeconfig-<env>-k3s.yaml` 访问。该 kubeconfig 的 `server` 写
 `https://k3s-tunnel:16443`，并带 `tls-server-name: 127.0.0.1` 过 k3s 自签证书校验；
-腾讯云主机上的 containerd 已配置 Docker Hub 镜像（`docker.m.daocloud.io`、
+隧道对端主机与私钥由 `.env` 的 `K3S_TUNNEL_SSH_HOST` / `K3S_TUNNEL_SSH_KEY` 指定。
+远端主机上的 containerd 还要配好 Docker Hub 镜像（`docker.m.daocloud.io`、
 `docker.1ms.run`），否则 `rancher/mirrored-pause` 拉不下来，Pod 会卡在
 `ContainerCreating`。
 
@@ -277,16 +278,16 @@ SSH Docker 目标可看 `docker logs --tail 200`、重启容器。只读动作�
 
 ```bash
 curl -u "cicd:$CICDKIT_BASIC_PASS" -X POST \
-  'http://127.0.0.1:18107/api/projects/specpulse-lume/deploy?role=human_admin' \
+  'http://127.0.0.1:18107/api/projects/demo-project/deploy?role=human_admin' \
   -H 'content-type: application/json' \
-  -d '{"target":"阿里云","port":"8097"}'
+  -d '{"target":"prod-host","port":"8097"}'
 ```
 
 前端「发布 / 流水线」按钮会弹出目标与端口确认框；生产目标端口为空时不能提交。
 
 ## 身份、角色与资源表
 
-角色参考 `work/knowledge/kb-abac` 的「身份与授权分离」：Basic Auth 用户是身份，
+角色参考 内部那篇“身份与授权分离”笔记 的「身份与授权分离」：Basic Auth 用户是身份，
 `/auth/accounts.json` 是该用户在本地的角色授权。compose 默认
 `CICD_ACCOUNTS_ENFORCE=1`，`make auth` 会为当前 `CICDKIT_BASIC_USER` 生成主账号；如果配了
 `CICDKIT_APPROVER_USER`，还会追加一个只有 `human_admin` 的独立终审账号：
@@ -365,7 +366,7 @@ curl -u "cicd:$CICDKIT_BASIC_PASS" -X POST \
 - 指标在 `/metrics/cicdkit`：`/metrics` 被 lume 的 agent-httpd 硬编码占用，脚本层改不了。
 - 直方图只统计改版后跑过的运行：runner 新加了 `started_ts`/`ended_ts`，旧记录没有。
 - 身份边界是 `HTPASSWD_FILE` + 角色口令：Lume 读不到请求头，实现不了上游的 `X-API-Token`。
-- 并行期监控：`cicdkit-lume` 已加入 tsm-hub 的 `cicd-monitor` 网络，Prometheus 里有独立 job `cicdkit-lume` 抓 `/metrics/cicdkit`；正式切换步骤见 `docs/PARITY.md` 的「监控接入」。
+- 并行期监控：`cicdkit-lume` 已加入 内部监控栈的 `cicd-monitor` 网络，Prometheus 里有独立 job `cicdkit-lume` 抓 `/metrics/cicdkit`；正式切换步骤见 `docs/PARITY.md` 的「监控接入」。
 
 ## 发布审批闸门
 
@@ -383,7 +384,7 @@ curl -u "cicd:$CICDKIT_BASIC_PASS" -X POST \
 - 单目标发布 / 回滚：目标解析为 `prod` 时同样要求 `human_admin` + `confirm_prod=true`，资源表记 `deploy-prod` 授权审计；`CICD_DEPLOY_APPROVAL=off` 也不会跳过这一层。
 - webhook：机器入口不能确认生产，目标为 `prod` 直接 403；生产只能走整体发布或单目标人工确认。
 
-生产目标建议显式标 `targets[].environment=prod`；未标时按名称兜底识别（阿里/生产/线上/正式/prod/prd 视为生产，腾讯/测试/staging 视为测试）。两套都不命中的目标会被当作未知环境，不会自动套生产闸门，新增生产目标务必写显式标记。
+生产目标建议显式标 `targets[].environment=prod`；未标时按名称兜底识别（生产/线上/正式/prod/prd 视为生产，测试/staging 视为测试）。两套都不命中的目标会被当作未知环境，不会自动套生产闸门，新增生产目标务必写显式标记。
 
 ## 脱敏
 
@@ -514,9 +515,9 @@ SSH、registry 操作）一律不进这两面——发布只能走人工审批�
 
 ```bash
 export CICD_HOOK_KEY=$(openssl rand -hex 24)   # 不设就是不启用，接口返回 503
-curl -u "cicd:$CICDKIT_BASIC_PASS" -X POST "http://127.0.0.1:8096/api/webhook/lume-crm" \
+curl -u "cicd:$CICDKIT_BASIC_PASS" -X POST "http://127.0.0.1:8096/api/webhook/demo-project" \
   -H 'Content-Type: application/json' \
-  -d "{\"secret\":\"$CICD_HOOK_KEY\",\"tag\":\"v1.2.3\",\"method\":\"ssh\",\"target\":\"阿里云\"}"
+  -d "{\"secret\":\"$CICD_HOOK_KEY\",\"tag\":\"v1.2.3\",\"method\":\"ssh\",\"target\":\"prod-host\"}"
 ```
 
 - `/api/*` 仍受 Basic Auth 保护：外部 CI 除了 `CICD_HOOK_KEY`，还要带 Basic Auth 凭据；它不参与角色闸门。

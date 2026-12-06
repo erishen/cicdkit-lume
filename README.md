@@ -89,7 +89,7 @@ legacy import: {"imported":true,"projects":6,"runs":200,"deployments":169,"kb":0
 Afterwards the `data/` directory of cicdkit is only archival. Two things every real project has to
 handle explicitly:
 
-- `lume-crm` deploys through kubectl at the top level and used to rely on `CICD_DEFAULT_KUBECONFIG`
+- One of the migrated projects deploys through kubectl at the top level and used to rely on `CICD_DEFAULT_KUBECONFIG`
   inside the cicdkit container. The control plane **requires a resolvable kubeconfig** (order:
   `deploy.kubeconfig` → `KUBECONFIG` → `CICD_DEFAULT_KUBECONFIG`); if all three are empty it says
   "kubeconfig missing" instead of failing halfway.
@@ -131,7 +131,7 @@ handle explicitly:
 | `CICDKIT_PEER_SKEW` | `120` | time window in seconds; outside it is 401 |
 | `CICDKIT_A2A_PUBLIC_URL` | empty | address advertised in the Agent Card. **Lume cannot read request headers (so not Host)**; without it the URL is stitched from `http://127.0.0.1:<LUME_PORT>` |
 | `LUME_BIND` / `LUME_PORT` | `127.0.0.1` / `8096` | listen address |
-| `CICDKIT_BASIC_USER` / `CICDKIT_BASIC_PASS` | `cicd` / empty | Basic Auth user and password (in `.env`; `make auth` reads them and writes the derived files). It protects both `/api/*` and `/metrics/cicdkit`, so Prometheus must be configured with `basic_auth` (already done on the tsm-hub side) |
+| `CICDKIT_BASIC_USER` / `CICDKIT_BASIC_PASS` | `cicd` / empty | Basic Auth user and password (in `.env`; `make auth` reads them and writes the derived files). It protects both `/api/*` and `/metrics/cicdkit`, so Prometheus must be configured with `basic_auth` (already configured on the monitoring side) |
 | `CICDKIT_APPROVER_USER` / `CICDKIT_APPROVER_PASS` | empty | optional separate final-approval Basic Auth account; when set, `make auth` writes it into `htpasswd` and `accounts.json` (`human_admin`). Production releases require approver ≠ initiator, so single-account deployments need this account to move forward |
 | `CICD_DEFAULT_ROLE` | `agent_operator` | default business role in the top bar; `human_admin` gives a single `cicd` account scaffold/config rights on first open. It only sets the default — the user can still switch |
 
@@ -237,8 +237,8 @@ into a single runner job:
 ```text
 build (local Docker build/push, produces image_ref)
   → local (local Docker / k3s, optional)
-  → test (Tencent Cloud test, 8080 by default)
-  → prod (Alibaba Cloud production, manual confirmation + host port required)
+  → test (test host, 8080 by default)
+  → prod (production host, manual confirmation + host port required)
 ```
 
 - Every stage is its own run; a failure stops at the current stage. Later stages reuse the same
@@ -246,16 +246,17 @@ build (local Docker build/push, produces image_ref)
 - With `auto=true`, build/local/test advance automatically; **the production stage always stops at
   `ready`**, waiting for `advance` with `confirm_prod=true`.
 - With `auto=false`, every stage needs a manual `advance`.
-- Environments are recognized by target name first: a name containing "腾讯" means test, "阿里"
-  means production; `local-k3s`, a name containing "本地/local", `environment: "local"`, or a
-  kubectl/helm target without `ssh_host` counts as local.
+- An explicit `environment` (or `env`) always wins. Without one, the target name is matched against
+  environment words: `测试`/`staging` means test, `生产`/`线上`/`正式`/`prod`/`prd` means production.
+  `local-k3s`, a name containing `本地/local`, `environment: "local"`, or a kubectl/helm target
+  without `ssh_host` counts as local.
 - One target per environment by default (`primary_target` first, otherwise the first one). A project
   can pin the order with `release_chain: ["TargetA", "TargetB"]`; an explicit chain does not get the
   local/test/prod slots added automatically.
 - Most projects in this repo have no local target, so the plan keeps a "local stage not configured,
-  will be skipped" warning and goes straight from build to the Tencent test stage.
+  will be skipped" warning and goes straight from build to the test stage.
 - Build platforms: an explicit `build.platforms` wins; otherwise, as soon as the chain contains an
-  SSH remote target, `linux/amd64` is the default. A top-level local-k3s deploy with Tencent/Alibaba
+  SSH remote target, `linux/amd64` is the default. A top-level local-k3s deploy with remote SSH
   targets must not reuse the host's arm64 build.
 - SSH image transport: with `ssh_transfer=true` the local tar uses a fixed path and is overwritten;
   the remote deletes it inside the same SSH script right after `docker load`, so the runner never
@@ -270,11 +271,12 @@ production confirmation and a live log link.
 
 ### Release environments and ports
 
-A target may declare `environment: "test" | "prod"`; when it does not, the name decides (a name with
-"腾讯" is test, with "阿里" is production).
+A target may declare `environment: "test" | "prod"`; when it does not, the environment words in
+its name decide (see the rules above). Targets that match nothing stay unknown — mark production
+targets explicitly rather than relying on a name.
 
-- Test targets: `ssh_probe_port` is uniformly `8080` (Tencent Cloud only exposes 8080; the old
-  `8081/8082` in configs is no longer honored). An explicit override at release time still works.
+- Test targets: `ssh_probe_port` defaults to `8080` (old `8081/8082` values in config are no longer
+  honored). An explicit override at release time still works.
 - Production targets: the configured `ssh_probe_port` is not a default — `POST
   /api/projects/:id/deploy` (and `pipeline` / `rollback` / webhook) must receive `port`, otherwise 400.
 - `ssh_container_port` is the port the app listens on inside its container; it is not a release-time
@@ -283,16 +285,17 @@ A target may declare `environment: "test" | "prod"`; when it does not, the name 
   8080; a k3s Helm release removes old containers over SSH and deletes every K8s Service exposing
   8080, so the newest app gets it. The cost is clear-then-deploy: if the new release fails, the old
   app does not come back automatically.
-- Tencent Cloud Helm test targets also need `ssh_host` / `ssh_user` to release the old occupant of
-  8080.
+- Helm test targets also need `ssh_host` / `ssh_user`, so the old occupant of 8080 can be released
+  over SSH.
 
-Tencent Cloud k3s does not expose API 6443, so compose's `k3s-tunnel` forwards the remote 6443 to
-`k3s-tunnel:16443` over SSH, and the runner's `kubectl` / `helm` reach it through
-`data-docker/kubeconfig-tencent-k3s.yaml`. That kubeconfig's `server` is
-`https://k3s-tunnel:16443` and it carries `tls-server-name: 127.0.0.1` to pass k3s' self-signed
-certificate check. The Tencent host's containerd is configured with Docker Hub mirrors
-(`docker.m.daocloud.io`, `docker.1ms.run`); otherwise `rancher/mirrored-pause` cannot be pulled and
-pods stick in `ContainerCreating`.
+When the k3s API port 6443 is not reachable (some providers keep it closed in the security group),
+compose's `k3s-tunnel` forwards the remote 6443 to `k3s-tunnel:16443` over SSH, and the runner's
+`kubectl` / `helm` reach it through a `data-docker/kubeconfig-<env>-k3s.yaml` whose `server` is
+`https://k3s-tunnel:16443` and which carries `tls-server-name: 127.0.0.1` to pass k3s' self-signed
+certificate check. Point the tunnel at your host with `K3S_TUNNEL_SSH_HOST` /
+`K3S_TUNNEL_SSH_KEY` in `.env`. The remote host's containerd also has to be configured with Docker
+Hub mirrors (`docker.m.daocloud.io`, `docker.1ms.run`); otherwise `rancher/mirrored-pause` cannot
+be pulled and pods stick in `ContainerCreating`.
 
 The console "cloud environments" page is mostly read-only: it groups projects, targets and the latest
 release by `ssh_host`. "Read-only snapshot" submits a fixed-command runner job for that host and shows
@@ -315,9 +318,9 @@ New actions should keep following preset action + runner + audit, never an arbit
 
 ```bash
 curl -u "cicd:$CICDKIT_BASIC_PASS" -X POST \
-  'http://127.0.0.1:18107/api/projects/specpulse-lume/deploy?role=human_admin' \
+  'http://127.0.0.1:18107/api/projects/demo-project/deploy?role=human_admin' \
   -H 'content-type: application/json' \
-  -d '{"target":"阿里云","port":"8097"}'
+  -d '{"target":"prod-host","port":"8097"}'
 ```
 
 The console's "release / pipeline" button pops a target-and-port confirmation; it will not submit a
@@ -325,7 +328,7 @@ production target with an empty port.
 
 ## Identity, roles and the resource table
 
-Roles follow "identity and authorization kept separate" from `work/knowledge/kb-abac`: the Basic Auth
+Roles follow "identity and authorization kept separate" from the internal "identity vs authorization" note: the Basic Auth
 user is the identity, `/auth/accounts.json` is that user's local role grant. Compose defaults to
 `CICD_ACCOUNTS_ENFORCE=1`; `make auth` generates a primary account for the current
 `CICDKIT_BASIC_USER`, and if `CICDKIT_APPROVER_USER` is set it appends a separate final-approval
@@ -417,7 +420,7 @@ use the same derived files, so re-run `make docker` after editing `.env`.
   records do not have them.
 - The identity boundary is `HTPASSWD_FILE` + role passwords: Lume cannot read request headers, so the
   upstream's `X-API-Token` is not implementable.
-- Parallel-run monitoring: `cicdkit-lume` has joined tsm-hub's `cicd-monitor` network and Prometheus
+- Parallel-run monitoring: `cicdkit-lume` has joined the internal monitoring stack's `cicd-monitor` network and Prometheus
   has a dedicated `cicdkit-lume` job scraping `/metrics/cicdkit`; the cutover steps are in
   `docs/PARITY.md` under "monitoring".
 
@@ -443,7 +446,7 @@ Production targets have three layers, all required:
   Production only goes through the full chain or a manual single-target confirmation.
 
 Production targets should declare `targets[].environment=prod`; without it the fallback is the name
-(阿里/生产/线上/正式/prod/prd counts as production, 腾讯/测试/staging as test). A target matching
+(生产/线上/正式/prod/prd counts as production, 测试/staging as test). A target matching
 neither is treated as unknown and does not automatically get the production gate, so always mark new
 production targets explicitly.
 
@@ -596,9 +599,9 @@ so they skip the role gate and prove themselves with a shared secret.
 
 ```bash
 export CICD_HOOK_KEY=$(openssl rand -hex 24)   # unset means disabled, the endpoint returns 503
-curl -u "cicd:$CICDKIT_BASIC_PASS" -X POST "http://127.0.0.1:8096/api/webhook/lume-crm" \
+curl -u "cicd:$CICDKIT_BASIC_PASS" -X POST "http://127.0.0.1:8096/api/webhook/demo-project" \
   -H 'Content-Type: application/json' \
-  -d "{\"secret\":\"$CICD_HOOK_KEY\",\"tag\":\"v1.2.3\",\"method\":\"ssh\",\"target\":\"阿里云\"}"
+  -d "{\"secret\":\"$CICD_HOOK_KEY\",\"tag\":\"v1.2.3\",\"method\":\"ssh\",\"target\":\"prod-host\"}"
 ```
 
 - `/api/*` is still behind Basic Auth: external CI needs the Basic credentials in addition to
