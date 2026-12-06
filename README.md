@@ -1,277 +1,317 @@
 # cicdkit-lume
 
-**用 Lume 控制面 + 薄 runner 取代 [cicdkit](https://github.com/erishen/cicdkit)**。
+**English** | [中文](README.zh.md)
 
-原来的 cicdkit 是一个 1.3 万行 Go 服务（Web + 调度 + 构建/部署执行 + LLM + 知识库全在一个
-进程、一个 232MB 镜像里）。这里把它拆成两半：
+**Replaces [cicdkit](https://github.com/erishen/cicdkit) with a Lume control plane and a thin runner.**
 
-| 组件 | 职责 | 形态 |
+The old cicdkit was a 13k-line Go service — web UI, scheduling, build/deploy execution, LLM and
+knowledge base all in one process, one 232 MB image. It is now split in two:
+
+| Component | Responsibility | Shape |
 | --- | --- | --- |
-| **控制面**（本仓 `.lume` 代码） | 静态站 + SPA 回退 + 全部 JSON API、项目/运行/部署状态（SQLite）、发布审批闸门、LLM 诊断与知识库、探针、**把项目配置翻译成 argv 执行计划** | Lume 单进程（DSL，无后台线程） |
-| **runner**（`runner/`） | 只按收到的 argv 逐条执行 `docker` / `kubectl` / `helm` / `ssh` / `scp`，把输出按字节流写进日志文件 | Go 单二进制，内网 HTTP，无业务逻辑 |
+| **Control plane** (the `.lume` code here) | Static site + SPA fallback + every JSON API, project/run/deploy state (SQLite), release approval gates, LLM diagnosis and knowledge base, probes, and **translation of project config into argv execution plans** | One Lume process (DSL, no background threads) |
+| **runner** (`runner/`) | Executes exactly the argv it is handed — `docker` / `kubectl` / `helm` / `ssh` / `scp` — streaming output by byte offset into log files | One Go binary, intranet HTTP, no business logic |
 
-cicdkit 进程和镜像可以整个下线：控制面不再 proxy 任何上游，`/api/*` 全部本地实现。
+The cicdkit process and image can be retired entirely: the control plane proxies no upstream, and
+every `/api/*` endpoint is implemented locally.
 
-## 为什么拆
+## Why split it
 
-`TODO.md` P14 已定：lume DSL 永久不合并 `spawn` / `proc`——DSL 里拿不到子进程。所以
-「谁来真正跑 `docker build`」只能在 DSL 之外解决。三个候选形态（A 在 DSL 内硬塞进程、
-B 控制面 + 薄执行器、C 把 cicdkit 降级成 runner）里选了 **B**：控制面保留全部决策，
-执行器只做无状态执行和日志落盘，职责边界清楚，两边都能单独替换。
+`TODO.md` P14 settled it: the Lume DSL will never merge `spawn` / `proc` — the DSL cannot reach a
+child process. So "who actually runs `docker build`" has to be answered outside the DSL. Of the three
+candidate shapes (A: stuff a process runner into the DSL; B: control plane + thin executor; C: demote
+cicdkit into a runner) we picked **B**: all decisions stay in the control plane, the executor is
+stateless execution plus log persistence. The boundary is clear and either half can be replaced on
+its own.
 
-## 技术栈
+## Tech stack
 
-| 组件 | 角色 |
+| Component | Role |
 | --- | --- |
-| **lume**（framework 二进制） | HTTP 服务：`server{}` + 路由 + SPA 回退 + 大静态文件流式发送 |
-| **lume-core** | 语言核心 + `lib/*.lume`；`src/guard.lume` import `approval.lume` 做发布闸门 |
-| **SQLite**（lume 内建） | 项目 / 运行 / 部署 / 知识库 / 配置，单文件 `store.db` |
-| **React 18 + TypeScript** | 控制台 SPA，esbuild 打包成 `www/app.js`，由 docroot 直接伺服 |
-| **Go**（`runner/`） | 执行器，`CGO_ENABLED=0` 静态编译，单二进制 |
+| **lume** (framework binary) | HTTP server: `server{}` + routes + SPA fallback + streaming of large static files |
+| **lume-core** | Language core + `lib/*.lume`; `src/guard.lume` imports `approval.lume` for the release gate |
+| **SQLite** (built into lume) | Projects / runs / deployments / knowledge base / config, one file `store.db` |
+| **React 18 + TypeScript** | Console SPA, bundled by esbuild into `www/app.js`, served straight from the docroot |
+| **Go** (`runner/`) | Executor, `CGO_ENABLED=0` static build, single binary |
 
-## 目录
+## Layout
 
 ```
-cicdkit_lume.lume        Lume 入口：server{} + Lume 路由（原生，不再 proxy）
-src/store.lume           SQLite 存储：项目/运行/部署/KB/配置 + 旧 store.json 一次性导入
-src/redact.lume          脱敏：配置读取回填掩码 + 日志读出侧 mask_log()
-src/validate.lume        项目配置校验（与 cicdkit 的校验规则对齐）
-src/exec.lume            argv 计划生成器（build / push / deploy / ssh）+ runner 客户端
-src/jobs.lume            运行生命周期：启动、同步、取消、日志尾、部署落账
-src/app_api.lume         全部 API 实现（项目 CRUD/动作/运行/部署/KB/LLM/诊断/目录）
-src/guard.lume           发布与写操作的审批闸门
-src/web/                 React 控制台（api.ts + app.tsx）
-runner/                  Go 执行器（main.go + go.mod + Dockerfile）
-www/                     docroot：index.html + app.css + 构建产物 app.js
-scripts/                 自测与运维脚本（见下）
-vendor/lume-core/lib/    lume-core 共享模块（入库，带版本戳）
+cicdkit_lume.lume        Lume entry: server{} + Lume routes (native, no proxying)
+src/store.lume           SQLite storage: projects/runs/deployments/KB/config + one-shot legacy import
+src/redact.lume          Redaction: mask on config read-back + mask_log() on log egress
+src/validate.lume        Project config validation (same rules as cicdkit)
+src/exec.lume            argv plan builder (build / push / deploy / ssh) + runner client
+src/jobs.lume            Run lifecycle: start, sync, cancel, log tail, deployment bookkeeping
+src/app_api.lume         All API implementations (projects CRUD/actions/runs/deploys/KB/LLM/diagnosis/fs)
+src/guard.lume           Approval gate for releases and write operations
+src/web/                 React console (api.ts + app.tsx)
+runner/                  Go executor (main.go + go.mod + Dockerfile)
+www/                     docroot: index.html + app.css + built app.js
+scripts/                 Self-test and ops scripts (see below)
+vendor/lume-core/lib/    Shared lume-core modules (committed, with a version stamp)
 ```
 
-## 快速开始
+## Quick start
 
-前置：Node 18+、Docker CLI、本机 `lume` 二进制（`make vendor` 会准备）。
+Prerequisites: Node 18+, the Docker CLI, and a local `lume` binary (`make vendor` provisions it).
 
 ```bash
-make vendor     # 同步 lume 二进制 + lume-core/lib
-make runner     # 另开一个终端：编并启动 runner（127.0.0.1:8899）
-make dev        # 打包前端 + 起控制面 → http://127.0.0.1:8096
+make vendor     # sync the lume binary + lume-core/lib
+make runner     # in a second terminal: build and start the runner (127.0.0.1:8899)
+make dev        # bundle the console + start the control plane → http://127.0.0.1:8096
 ```
 
-runner 推荐跑在**宿主机**（`make runner`）：`docker.sock`、`kubectl`、`~/.ssh` 都是现成的，
-也不存在「容器内路径 ≠ 宿主路径」导致 `docker build` 找不到 context 的坑。
+Run the runner **on the host** (`make runner`): `docker.sock`, `kubectl` and `~/.ssh` are already
+there, and you avoid the "container path ≠ host path" trap where `docker build` cannot find its
+context.
 
-单独构建 / 校验：
+Build / check individually:
 
 ```bash
-make check      # lume --check 遍历入口 + 所有模块
-make ui         # esbuild 打包 → www/app.js
-make test       # 自测：store 77 + exec 75 + generate 26 + a2a 47 + agent 15 + deploy-port 11 + 闸门 108 + runner go test（临时实例，不碰真实数据）
-make plan       # 对着真实项目把 argv 计划干跑一遍（迁移前先看它要跑什么）
-make smoke      # 对运行中的服务做只读冒烟
+make check      # lume --check over the entry point and every module
+make ui         # esbuild bundle → www/app.js
+make test       # self-test: store 77 + exec 75 + generate 26 + a2a 47 + agent 15 + deploy-port 11 + gate 108 + runner go test (temporary instances, never touches real data)
+make plan       # dry-run the argv plan against a real project (see what it will run before migrating)
+make smoke      # read-only smoke test against a running service
 ```
 
-## 迁移旧数据
+## Migrating legacy data
 
-控制面启动时 `store.init()` 后调 `store.import_legacy()`：**只在库里还没有项目时**，
-从 `$LUME_DATA/store.json` + `$LUME_DATA/kb.json`（或 `CICD_LEGACY_STORE` 指定的路径）
-一次性导入。实测用真实历史数据（3.3MB）导入：
+After `store.init()` the control plane calls `store.import_legacy()`: **only when the database has no
+projects yet**, it imports once from `$LUME_DATA/store.json` + `$LUME_DATA/kb.json` (or the path in
+`CICD_LEGACY_STORE`). Measured against real history (3.3 MB):
 
 ```
 legacy import: {"imported":true,"projects":6,"runs":200,"deployments":169,"kb":0}
 ```
 
-迁移后 cicdkit 的 `data/` 目录只剩存档价值。真实项目里两个必须显式处理的点：
+Afterwards the `data/` directory of cicdkit is only archival. Two things every real project has to
+handle explicitly:
 
-- `lume-crm` 顶层 deploy 是 kubectl 系，原来依赖 cicdkit 容器里的 `CICD_DEFAULT_KUBECONFIG`。
-  控制面**强制要求 kubeconfig 可解析**（顺序：`deploy.kubeconfig` → `KUBECONFIG` →
-  `CICD_DEFAULT_KUBECONFIG`），三者皆空会明确报「缺少 kubeconfig」而不是跑到一半失败。
-- SSH 私钥路径来自旧配置（`/app/data/ssh_*_key`），迁到新部署形态时要改成实际挂载路径。
+- `lume-crm` deploys through kubectl at the top level and used to rely on `CICD_DEFAULT_KUBECONFIG`
+  inside the cicdkit container. The control plane **requires a resolvable kubeconfig** (order:
+  `deploy.kubeconfig` → `KUBECONFIG` → `CICD_DEFAULT_KUBECONFIG`); if all three are empty it says
+  "kubeconfig missing" instead of failing halfway.
+- SSH key paths come from the old config (`/app/data/ssh_*_key`) and have to be rewritten to the real
+  mount paths of the new deployment shape.
 
-## 环境变量
+## Environment variables
 
-### 控制面
+### Control plane
 
-| 变量 | 默认 | 说明 |
+| Variable | Default | Meaning |
 | --- | --- | --- |
-| `LUME_DATA` | `./.data` | 数据目录：`store.db` + `logs/` + `logs-archive/`（归档的运行日志） |
-| `RUNNER_BASE` | `http://127.0.0.1:8899` | runner 地址 |
-| `RUNNER_AUTH` | 空 | runner 令牌，compose 里是**必填**（`make docker` 自动生成 `.data/runner.token`）；**不能**叫 `RUNNER_TOKEN`（Lume `env()` 屏蔽含 TOKEN 的名字） |
-| `RUNNER_AUTH_FILE` | 空 | 从文件读令牌，优先于 `RUNNER_AUTH` |
-| `CICD_WORK_DIR` | `$PWD` | 运行的工作目录（也是 `build.context` 的基准）。runner 只接受绝对路径，没配时回落到进程的 `$PWD` |
-| `CICD_FS_ROOTS` | 空 | 目录浏览允许根（冒号分隔），越界 403 |
-| `CICD_DEFAULT_KUBECONFIG` | 空 | kubectl/helm 部署的兜底 kubeconfig |
-| `CICD_SSH_USER/PORT/KEY_PATH/CONTAINER/CONTAINER_PORT/PROBE_PORT/RUN_ARGS/COMMAND` | 空 | 部署字段的兜底值 |
-| `CICD_DEPLOY_APPROVAL` | `off` | `off` / `approve`（需 `human_admin`）/ `execute`（需 `agent_operator`） |
-| `CICD_LEGACY_STORE` | 空 | 导入时改用这个 store.json |
-| `CICD_RUN_KEEP` | `300` | 运行历史保留条数；超出的**归档**（不删除），可用 `make restore ID=...` 恢复 |
-| `CICD_ARCHIVE_KEEP` | `1000` | 归档保留条数；超出的最老归档连日志一起清掉（每次归档后裁剪） |
-| `CICD_ACCOUNTS_ENFORCE` | compose 默认 `1` | 开启身份绑定：角色来自 Basic Auth 用户对应的 `accounts.json`，账号表读不到/用户未登记一律拒绝 |
-| `CICD_ACCOUNTS_FILE` | `data/accounts.json` | 账号表路径；compose 里挂到 `/auth/accounts.json`，`make auth` 首次生成 |
-| `CICD_ACCESS_RESOURCES_FILE` | `data/access-resources.json` | 资源/动作白名单；compose 里挂到 `/auth/resources.json`，`make auth` 首次生成 |
-| `CICD_AUDIT_KEEP` | `5000` | 授权审计保留条数，最少 100；每次写入后裁掉最旧记录 |
-| `CICD_ENV_AUDIT_KEEP` | `5000` | 云环境动作审计保留条数；`submitted` 记录不参与裁剪 |
-| `CICD_A2A_TASK_KEEP` | `1000` | A2A 任务保留条数，最少 10；只裁终态任务，排队中的不删 |
-| `CICD_RELEASE_KEEP` | `200` | 整体发布链路保留条数，最少 10；只裁 `success` / `failed` / `canceled` 终态，排队/执行中的不删 |
-| `CICD_ROLE_MAP` | 空 | 旧的口令绑定方式：`human_admin=口令;agent_operator=口令`；身份绑定开启时不生效 |
-| `CICD_HOOK_KEY` | 空 | webhook 共享密钥；为空时 `POST /api/webhook/:id` 一律 503（默认关闭） |
-| `CICDKIT_PEER_SHARED` | 空 | peer 面共享密钥（与上游 `CICDKIT_PEER_*` 同一套命名，可与旧节点互通）。为空且没配 ROOT 时整面 fail-closed 关闭 |
-| `CICDKIT_PEER_ROOT` | 空 | 派生密钥的根：`peer_key(node)=HMAC-SHA256(ROOT,"peer:"+node)`，**优先于** SHARED |
-| `CICDKIT_PEER_REGISTRY` | `<LUME_DATA>/peers-identity.json` | 允许的节点清单 `{"peers":[...]}`；文件缺失时回落到 `CICDKIT_PEER_PEERS` |
-| `CICDKIT_PEER_PEERS` | 空 | 逗号分隔的节点名，作为注册表兜底（首次部署还没生成注册表时用） |
-| `CICDKIT_PEER_NAME` | `cicdkit-lume` | 本节点名（出站签名用；入站时对方按这个名字查密钥） |
-| `CICDKIT_PEER_SKEW` | `120` | 时间窗（秒），超出即 401 |
-| `CICDKIT_A2A_PUBLIC_URL` | 空 | Agent Card 里对外公告的地址。**Lume 读不到请求头（也就读不到 Host）**，不配就只能拼 `http://127.0.0.1:<LUME_PORT>` |
-| `LUME_BIND` / `LUME_PORT` | `127.0.0.1` / `8096` | 监听地址 |
-| `CICDKIT_BASIC_USER` / `CICDKIT_BASIC_PASS` | `cicd` / 空 | Basic Auth 的用户名与口令（写在 `.env`，`make auth` 读取并生成派生文件）。它会同时保护 `/api/*` 与 `/metrics/cicdkit`：Prometheus 必须配 `basic_auth`（tsm-hub 侧已配好） |
-| `CICDKIT_APPROVER_USER` / `CICDKIT_APPROVER_PASS` | 空 | 可选独立终审 Basic Auth 账号；配置后 `make auth` 会把它写进 `htpasswd` 和 `accounts.json`（`human_admin`）。生产发布要求审批人 ≠ 发起人，单账号部署需要这个账号来推进 |
-| `CICD_DEFAULT_ROLE` | `agent_operator` | 顶栏默认业务角色；`human_admin` 可让单人 `cicd` 账号首次打开就具备生成脚手架/改配置权限。只影响默认值，用户仍可在顶栏切换 |
+| `LUME_DATA` | `./.data` | Data directory: `store.db` + `logs/` + `logs-archive/` (archived run logs) |
+| `RUNNER_BASE` | `http://127.0.0.1:8899` | runner address |
+| `RUNNER_AUTH` | empty | runner token; **required** in compose (`make docker` generates `.data/runner.token`). It must **not** be called `RUNNER_TOKEN` (Lume's `env()` masks names containing TOKEN) |
+| `RUNNER_AUTH_FILE` | empty | read the token from a file; takes precedence over `RUNNER_AUTH` |
+| `CICD_WORK_DIR` | `$PWD` | working directory for runs (also the base for `build.context`). The runner only accepts absolute paths; falls back to the process `$PWD` |
+| `CICD_FS_ROOTS` | empty | allowed roots for directory browsing (colon-separated); anything outside is 403 |
+| `CICD_DEFAULT_KUBECONFIG` | empty | fallback kubeconfig for kubectl/helm deploys |
+| `CICD_SSH_USER/PORT/KEY_PATH/CONTAINER/CONTAINER_PORT/PROBE_PORT/RUN_ARGS/COMMAND` | empty | fallbacks for deploy fields |
+| `CICD_DEPLOY_APPROVAL` | `off` | `off` / `approve` (needs `human_admin`) / `execute` (needs `agent_operator`) |
+| `CICD_LEGACY_STORE` | empty | import from this store.json instead |
+| `CICD_RUN_KEEP` | `300` | run history retained; older ones are **archived** (not deleted) and can come back via `make restore ID=...` |
+| `CICD_ARCHIVE_KEEP` | `1000` | archived runs retained; the oldest archive plus its log is removed on each trim after archiving |
+| `CICD_ACCOUNTS_ENFORCE` | `1` in compose | enable identity binding: the role comes from the `accounts.json` entry matching the Basic Auth user; a missing account table or an unregistered user is rejected |
+| `CICD_ACCOUNTS_FILE` | `data/accounts.json` | account table path; compose mounts it at `/auth/accounts.json`, `make auth` generates it on first run |
+| `CICD_ACCESS_RESOURCES_FILE` | `data/access-resources.json` | resource/action allow-list; compose mounts it at `/auth/resources.json`, `make auth` generates it on first run |
+| `CICD_AUDIT_KEEP` | `5000` | authorization audit entries retained, minimum 100; oldest dropped on every write |
+| `CICD_ENV_AUDIT_KEEP` | `5000` | cloud-environment action audit entries retained; `submitted` records are never trimmed |
+| `CICD_A2A_TASK_KEEP` | `1000` | A2A tasks retained, minimum 10; only terminal tasks are trimmed, queued ones stay |
+| `CICD_RELEASE_KEEP` | `200` | release chains retained, minimum 10; only `success` / `failed` / `canceled` are trimmed, queued/running chains stay |
+| `CICD_ROLE_MAP` | empty | legacy password binding: `human_admin=pass;agent_operator=pass`; inactive while identity binding is on |
+| `CICD_HOOK_KEY` | empty | webhook shared secret; when empty `POST /api/webhook/:id` always returns 503 (off by default) |
+| `CICDKIT_PEER_SHARED` | empty | peer-surface shared secret (same naming as upstream `CICDKIT_PEER_*`, so old nodes interoperate). Empty and no ROOT means the whole surface is fail-closed |
+| `CICDKIT_PEER_ROOT` | empty | root for derived keys: `peer_key(node)=HMAC-SHA256(ROOT,"peer:"+node)`; **takes precedence over** SHARED |
+| `CICDKIT_PEER_REGISTRY` | `<LUME_DATA>/peers-identity.json` | allowed node list `{"peers":[...]}`; when the file is missing it falls back to `CICDKIT_PEER_PEERS` |
+| `CICDKIT_PEER_PEERS` | empty | comma-separated node names as a registry fallback (for the first deploy before a registry exists) |
+| `CICDKIT_PEER_NAME` | `cicdkit-lume` | this node's name (used for outbound signing; inbound lookups resolve the key by this name) |
+| `CICDKIT_PEER_SKEW` | `120` | time window in seconds; outside it is 401 |
+| `CICDKIT_A2A_PUBLIC_URL` | empty | address advertised in the Agent Card. **Lume cannot read request headers (so not Host)**; without it the URL is stitched from `http://127.0.0.1:<LUME_PORT>` |
+| `LUME_BIND` / `LUME_PORT` | `127.0.0.1` / `8096` | listen address |
+| `CICDKIT_BASIC_USER` / `CICDKIT_BASIC_PASS` | `cicd` / empty | Basic Auth user and password (in `.env`; `make auth` reads them and writes the derived files). It protects both `/api/*` and `/metrics/cicdkit`, so Prometheus must be configured with `basic_auth` (already done on the tsm-hub side) |
+| `CICDKIT_APPROVER_USER` / `CICDKIT_APPROVER_PASS` | empty | optional separate final-approval Basic Auth account; when set, `make auth` writes it into `htpasswd` and `accounts.json` (`human_admin`). Production releases require approver ≠ initiator, so single-account deployments need this account to move forward |
+| `CICD_DEFAULT_ROLE` | `agent_operator` | default business role in the top bar; `human_admin` gives a single `cicd` account scaffold/config rights on first open. It only sets the default — the user can still switch |
 
 ### runner
 
-| 变量 | 默认 | 说明 |
+| Variable | Default | Meaning |
 | --- | --- | --- |
-| `RUNNER_BIND` | `127.0.0.1:8899` | 监听地址（容器里是 `0.0.0.0:8899`） |
-| `RUNNER_LOG_DIR` | `./logs` | 日志目录，**必须与控制面的 `LUME_DATA/logs` 同一个目录** |
-| `RUNNER_AUTH` / `RUNNER_AUTH_FILE` | 空 | 令牌，所有端点（含 `/healthz`）都要带 `X-Runner-Token` |
-| `RUNNER_ALLOW` | `docker,kubectl,ssh,helm,git,scp,sudo` | argv[0] 白名单 |
-| `RUNNER_MAX_JOBS` | `4` | 并发 job 上限 |
-| `RUNNER_LOG_MAX_BYTES` | `16769024`（16 MiB − 8 KiB） | 单个 job 日志文件的封顶大小。到顶后停写并追加一行 `[log capped at ...]`，**不会**让构建失败 |
+| `RUNNER_BIND` | `127.0.0.1:8899` | listen address (`0.0.0.0:8899` inside the container) |
+| `RUNNER_LOG_DIR` | `./logs` | log directory, **must be the same directory as the control plane's `LUME_DATA/logs`** |
+| `RUNNER_AUTH` / `RUNNER_AUTH_FILE` | empty | token; every endpoint (including `/healthz`) requires `X-Runner-Token` |
+| `RUNNER_ALLOW` | `docker,kubectl,ssh,helm,git,scp,sudo` | argv[0] allow-list |
+| `RUNNER_MAX_JOBS` | `4` | max concurrent jobs |
+| `RUNNER_LOG_MAX_BYTES` | `16769024` (16 MiB − 8 KiB) | cap on a single job log. At the cap the runner stops writing and appends `[log capped at ...]`; the build is **not** failed |
 
-## 执行模型
+## Execution model
 
-1. 前端触发动作 → 控制面按项目配置生成 argv 计划（`src/exec.lume`）。
-2. 计划整体 `POST` 给 runner（`{name, steps[], timeout_s, work_dir}`），runner 逐条执行，
-   每条 step 的 stdout/stderr 追加进 `<RUNNER_LOG_DIR>/<job_id>.log`。
-3. 前端每 1.5s 轮询 `GET /api/runs/:id/log?from=<字节偏移>`，增量拿日志；同一请求顺手把
-   runner 的 `GET /jobs/:id` 状态同步回来（done→success、failed→failed、canceled→canceled）。
-4. 只有成功后控制面才写 `deployments` 和项目的 `last_deploy`。
+1. The console triggers an action → the control plane turns the project config into an argv plan
+   (`src/exec.lume`).
+2. The plan is `POST`ed to the runner as a whole (`{name, steps[], timeout_s, work_dir}`); the runner
+   executes each step and appends its stdout/stderr to `<RUNNER_LOG_DIR>/<job_id>.log`.
+3. Every 1.5 s the console polls `GET /api/runs/:id/log?from=<byte offset>` for incremental log bytes;
+   the same request piggybacks a runner `GET /jobs/:id` status sync (done→success, failed→failed,
+   canceled→canceled).
+4. Only after success does the control plane write `deployments` and the project's `last_deploy`.
 
-**没有后台线程**：Lume DSL 跑不了常驻调度器，所以「同步」由前端轮询顺手驱动。代价是
-没人看页面时状态不会自己推进；换来的是控制面完全无状态机、重启只读库。runner 重启丢
-job 时，控制面把该运行标成 `interrupted`，不会误判成 failed。
+**There are no background threads**: the Lume DSL cannot host a resident scheduler, so "sync" is
+driven by the console's polling. The price is that state does not advance while nobody is watching;
+what you get is a control plane with no state machine at all, which restarts by just reading the
+database. If the runner restarts and loses a job, the control plane marks that run `interrupted` —
+never failed.
 
-### 与 cicdkit 执行面的有意差异
+### Deliberate differences from cicdkit's execution side
 
-- `local-k3s` 导入改成 `docker save -o <tar>` → `k3s ctr images import <tar>` → `rm -f <tar>`：
-  runner 不解释 shell，不吃管道。`-` 参数相应换成 tar 路径。
-- helm `--set` 顺序：`helm_values` 先、镜像键后（原实现相反，镜像键会被自定义值覆盖）。
-- 放弃 `tag_strategy=git-sha`，统一时间戳 tag（runner 侧不引入 git 参数注入面）。
-- ssh 传输是 `save → scp → rm → ssh + load` 四步，替代原来的流式管道 + 远端磁盘预检。
+- `local-k3s` import is now `docker save -o <tar>` → `k3s ctr images import <tar>` → `rm -f <tar>`:
+  the runner does not interpret a shell and cannot handle pipes, so the `-` argument became a tar path.
+- helm `--set` order: `helm_values` first, image key last (the old implementation did the opposite,
+  so a custom value could override the image key).
+- `tag_strategy=git-sha` is dropped in favor of a uniform timestamp tag (no git argument injection
+  surface on the runner side).
+- SSH transport is four steps `save → scp → rm → ssh + load` instead of the old streaming pipe plus
+  remote disk preflight.
 
 ## API
 
-全部同源，浏览器无需 Token：
+All same-origin; the browser needs no token:
 
-| 端点 | 说明 |
+| Endpoint | Meaning |
 | --- | --- |
-| `GET /api/version` | 控制面版本 |
-| `GET /metrics/cicdkit`（别名 `/api/metrics`） | Prometheus 文本指标；`/metrics` 被 lume 框架占用，抓取路径要指这里 |
-| `GET /api/health` | 本进程健康 + `runner_ok`（runner 掉线不拖垮容器探针） |
-| `GET /api/meta` | 审批闸门策略（模式、审批链、角色表） |
-| `GET /api/overview` | 首屏聚合：计数、运行中/失败数、最近记录、`connected` |
-| `GET /api/projects` | 项目列表（`?q=&limit=&offset=`） |
-| `POST /api/projects` | 新建项目（需 `?role=human_admin`） |
-| `POST /api/projects/scan` | 扫描候选目录（有 Dockerfile 或 deploy/k8s/chart/） |
-| `GET/PUT /api/projects/:id` | 详情 / 保存（PUT 需 `?role=human_admin`，掩码字段不回写） |
-| `DELETE /api/projects/:id` | 删除项目（需 `?role=human_admin`） |
-| `GET/POST /api/projects/:id/generate` | 补 `Dockerfile` / k8s 清单；GET = 只出方案，POST 带 `?apply=1` 才落盘（需 `?role=human_admin`） |
-| `GET /api/projects/:id/visits` | 线上访客统计：默认域名取自 target `note` 的「公网域名 …」、PIN 取自项目或 target 的 `*_VISIT_PIN=`；也可在项目配置里用 `visits`（url/path/auth/format）接老站点的非标准接口。未配置 → `configured:false`，站点挂了 → `online:false`。控制台「访客」页把所有已配置站点聚到一页（总访问/今日/UV/近 7 天/最近访客），需要 `human_admin` |
-| `POST /api/projects/:id/:action` | `build` / `pipeline` / `validate` / `probe`（`validate` / `probe` 也支持 GET） |
-| `POST /api/webhook/:id` | 外部 CI 触发流水线；body 的 `secret` 对 `CICD_HOOK_KEY`（`?secret=` 仅兼容旧调用），不受角色闸门 |
-| `POST /api/agent/query` | Agent/Text2SQL：自然语言 → 受限单表 SELECT，只查 `agent_projects` / `agent_runs` / `agent_deployments`，强制 `LIMIT ≤ 100`，不写库；返回 SQL、表格和一句 AI 结论摘要（需任意合法角色，每分钟最多 5 次） |
-| `GET /api/projects/:id/deploy-versions` | 发布版本列表（同目标去重、时间倒序），给回滚下拉用 |
-| `POST /api/projects/:id/rollback` | 回滚：不传 body = 上一版；带 `image_ref` = 回滚到指定历史版本（只认该项目发布过的镜像）；生产 SSH 目标同样必须带 `port`。受发布闸门保护，`trigger=rollback` |
-| `POST /api/projects/:id/deploy` | **发布**，受审批闸门保护；body 可带 `target` / `method` / `port`（生产 SSH 目标必须带 `port`） |
-| `GET /api/projects/:id/release-plan` | 整体发布计划：构建 + 本地 / 测试 / 生产槽位，未配置的环境保留 `missing` 并给出 warning |
-| `GET /api/projects/:id/releases` | 项目的整体发布历史（`?limit=`，默认 20） |
-| `POST /api/projects/:id/release` | 启动整体发布链路；body 可带 `auto`（默认 `true`）、`image_ref`（跳过构建）、`ports`、`confirm_prod`（首段即生产时必填） |
-| `GET /api/releases/:id` | 链路状态；`auto=true` 时这一步会同步运行并自动启动下一个非生产阶段 |
-| `POST /api/releases/:id/advance` | 推进到下一阶段；目标为生产时 body 必须 `confirm_prod=true`，并叠加 `deploy-prod`（`human_admin`）门禁 |
-| `POST /api/releases/:id/cancel` | 取消链路；只取消当前运行，不误伤已完成的阶段 |
-| `GET /api/runs`、`GET /api/runs/:id` | 运行列表 / 详情 |
-| `GET /api/runs/:id/log` | 增量日志尾（`?from=` 字节偏移） |
-| `POST /api/runs/:id/cancel` | 取消（转给 runner） |
-| `GET /api/runs/archive` | 归档列表（被 `CICD_RUN_KEEP` 收走的运行，含日志大小） |
-| `POST /api/runs/:id/restore` | 从归档恢复运行 + 日志（需 `?role=human_admin`） |
-| `DELETE /api/runs` | 清空运行记录（需 `?role=human_admin`） |
-| `GET /api/deployments`、`DELETE /api/deployments` | 部署历史 / 清空 |
-| `GET /api/deployments/:id` | 单条部署记录（含 `run_id`、`probe` 结果；发布成功后控制面按 `probe.url` 探一次，记 `ok`/`fail`/`err`/`skip`） |
-| `POST /api/deployments/:id/diagnose` | 对该部署对应的运行做 AI 诊断（运行已裁掉 → 404） |
-| `GET /api/environments` | 云环境聚合：按 `ssh_host` 汇总项目 / target / 最近部署，只读 |
-| `POST /api/environments/:host/snapshot` | 对已配置主机提交固定只读快照（`docker ps` + `k3s kubectl get nodes/pods/svc/deploy,sts`；Helm 目标再由 runner 附 `helm list -A`），需任意合法角色；不接受自由命令 |
-| `GET /api/environments/snapshot/:job` | 读取快照 job 状态与日志，供前端轮询 |
-| `POST /api/environments/:host/actions` | 受控动作：`helm-history` / `docker-logs` 需任意合法角色；`rollout-restart` / `docker-restart` 需 `human_admin`。请求只传 `project_id` / `target` / `action`，命令由后端从 target 配置拼装 |
-| `GET /api/environments/actions` | 云环境动作审计（`?host=&since=&until=&limit=`），记录动作、角色、job_id、提交状态 |
-| `GET /api/audit/access` | 授权判定审计（`?user=&resource=&since=&until=&limit=`），记录每次闸门放行/拒绝 |
-| `GET /api/config/llm`、`PUT`、`POST /api/config/llm/test` | LLM 配置（掩码）/ 保存 / 连通性测试 |
-| `POST /api/runs/:id/diagnose`、`POST /api/runs/:id/diagnosis/adopt` | AI 诊断（需任意合法角色，全局每分钟最多 3 次；同 run 命中缓存不计费）/ 采纳入知识库 |
-| `GET /api/kb`、`POST /api/kb`、`DELETE /api/kb/:id` | 知识库 |
-| `GET /api/fs/roots`、`GET /api/fs/list` | 目录浏览（控制面先做前缀校验，再由 runner `EvalSymlinks` 后比根，软链接逃逸会被隐藏） |
-| `GET /api/config/ssh-defaults` | SSH 兜底配置（前端表单预填） |
-| `GET /.well-known/agent-card.json` | A2A Agent Card（公开发现，列 5 个只读能力） |
-| `POST /a2a` | A2A JSON-RPC：`message/send`、`tasks/get`、`tasks/cancel` |
-| `GET /peer/health`、`GET /peer/tools` | peer 签名面（HMAC，`?node=&ts=&nonce=&sig=`） |
-| `POST /peer/invoke`、`POST /peer/relay` | 带参调用只读能力；relay 已退役（410） |
+| `GET /api/version` | control plane version |
+| `GET /metrics/cicdkit` (alias `/api/metrics`) | Prometheus text metrics; `/metrics` is taken by the lume framework, so point scrapes here |
+| `GET /api/health` | this process's health + `runner_ok` (a dead runner must not take down the container probe) |
+| `GET /api/meta` | approval gate policy (mode, approval chain, role table) |
+| `GET /api/overview` | first-screen aggregate: counts, running/failed, recent records, `connected` |
+| `GET /api/projects` | project list (`?q=&limit=&offset=`) |
+| `POST /api/projects` | create a project (needs `?role=human_admin`) |
+| `POST /api/projects/scan` | scan candidate directories (those with a Dockerfile or deploy/k8s/chart/) |
+| `GET/PUT /api/projects/:id` | detail / save (PUT needs `?role=human_admin`; masked fields are not written back) |
+| `DELETE /api/projects/:id` | delete a project (needs `?role=human_admin`) |
+| `GET/POST /api/projects/:id/generate` | fill in `Dockerfile` / k8s manifests; GET only proposes, POST with `?apply=1` writes (needs `?role=human_admin`) |
+| `GET /api/projects/:id/visits` | online visitor stats: the default domain comes from the target `note` "公网域名 …", the PIN from `*_VISIT_PIN=` on the project or target; a project may also declare `visits` (url/path/auth/format) for a legacy site's non-standard API. Unconfigured → `configured:false`; site down → `online:false`. The console "visitors" page aggregates every configured site (total/today/UV/last 7 days/recent visitors) and needs `human_admin` |
+| `POST /api/projects/:id/:action` | `build` / `pipeline` / `validate` / `probe` (`validate` / `probe` also accept GET) |
+| `POST /api/webhook/:id` | external CI triggers a pipeline; body `secret` is checked against `CICD_HOOK_KEY` (`?secret=` kept for old callers), not subject to role gates |
+| `POST /api/agent/query` | Agent/Text2SQL: natural language → restricted single-table SELECT over `agent_projects` / `agent_runs` / `agent_deployments` only, `LIMIT ≤ 100` enforced, never writes; returns SQL, a table and a one-sentence AI summary (any valid role; max 5 per minute) |
+| `GET /api/projects/:id/deploy-versions` | release versions (deduplicated per target, newest first) for the rollback dropdown |
+| `POST /api/projects/:id/rollback` | rollback: no body = previous version; with `image_ref` = a specific historical version (only images this project released); production SSH targets still require `port`. Gated, `trigger=rollback` |
+| `POST /api/projects/:id/deploy` | **release**, behind the approval gate; body may carry `target` / `method` / `port` (production SSH targets must carry `port`) |
+| `GET /api/projects/:id/release-plan` | full release plan: build + local / test / prod slots, with `missing` and a warning for environments that are not configured |
+| `GET /api/projects/:id/releases` | release chains of a project (`?limit=`, default 20) |
+| `POST /api/projects/:id/release` | start a release chain; body may carry `auto` (default `true`), `image_ref` (skip the build), `ports`, `confirm_prod` (required when the first stage is production) |
+| `GET /api/releases/:id` | chain state; with `auto=true` this call also syncs the running stage and starts the next non-production one |
+| `POST /api/releases/:id/advance` | advance to the next stage; a production target requires `confirm_prod=true` and adds the `deploy-prod` (`human_admin`) gate |
+| `POST /api/releases/:id/cancel` | cancel the chain; only the current run is canceled, completed stages are untouched |
+| `GET /api/runs`, `GET /api/runs/:id` | run list / detail |
+| `GET /api/runs/:id/log` | incremental log tail (`?from=` byte offset) |
+| `POST /api/runs/:id/cancel` | cancel (forwarded to the runner) |
+| `GET /api/runs/archive` | archive list (runs rotated out by `CICD_RUN_KEEP`, with log sizes) |
+| `POST /api/runs/:id/restore` | restore a run + its log from the archive (needs `?role=human_admin`) |
+| `DELETE /api/runs` | clear run records (needs `?role=human_admin`) |
+| `GET /api/deployments`, `DELETE /api/deployments` | deployment history / clear |
+| `GET /api/deployments/:id` | one deployment record (`run_id`, `probe` result; after a release the control plane probes `probe.url` once and records `ok`/`fail`/`err`/`skip`) |
+| `POST /api/deployments/:id/diagnose` | AI diagnosis of the run behind that deployment (404 if the run was trimmed) |
+| `GET /api/environments` | cloud environments: projects / targets / latest deployment grouped by `ssh_host`, read-only |
+| `POST /api/environments/:host/snapshot` | submit a fixed read-only snapshot for a configured host (`docker ps` + `k3s kubectl get nodes/pods/svc/deploy,sts`; Helm targets additionally get `helm list -A`). Any valid role; no free-form commands |
+| `GET /api/environments/snapshot/:job` | snapshot job state and log for console polling |
+| `POST /api/environments/:host/actions` | controlled actions: `helm-history` / `docker-logs` need any valid role; `rollout-restart` / `docker-restart` need `human_admin`. The request carries only `project_id` / `target` / `action`; commands are assembled server-side from target config |
+| `GET /api/environments/actions` | cloud-environment action audit (`?host=&since=&until=&limit=`): action, role, job_id, submit state |
+| `GET /api/audit/access` | authorization audit (`?user=&resource=&since=&until=&limit=`): every gate allow/deny |
+| `GET /api/config/llm`, `PUT`, `POST /api/config/llm/test` | LLM config (masked) / save / connectivity test |
+| `POST /api/runs/:id/diagnose`, `POST /api/runs/:id/diagnosis/adopt` | AI diagnosis (any valid role, max 3 per minute globally; a cache hit on the same run is free) / adopt into the knowledge base |
+| `GET /api/kb`, `POST /api/kb`, `DELETE /api/kb/:id` | knowledge base |
+| `GET /api/fs/roots`, `GET /api/fs/list` | directory browsing (the control plane checks the prefix first, then the runner `EvalSymlinks` and compares roots, so symlink escapes are hidden) |
+| `GET /api/config/ssh-defaults` | SSH fallback config (pre-fills the console form) |
+| `GET /.well-known/agent-card.json` | A2A Agent Card (public discovery, lists 5 read-only capabilities) |
+| `POST /a2a` | A2A JSON-RPC: `message/send`, `tasks/get`, `tasks/cancel` |
+| `GET /peer/health`, `GET /peer/tools` | peer signed surface (HMAC, `?node=&ts=&nonce=&sig=`) |
+| `POST /peer/invoke`, `POST /peer/relay` | invoke a read-only capability with args; relay is retired (410) |
 
-### 整体发布链路
+### Full release chain
 
-`POST /api/projects/:id/release` 把一次发布拆成四个阶段，而不是在一个 runner job 里串所有命令：
+`POST /api/projects/:id/release` splits one release into four stages instead of chaining everything
+into a single runner job:
 
 ```text
-build（本地 Docker 构建/推送，产出 image_ref）
-  → local（本地 Docker / k3s，可选）
-  → test（腾讯云测试，默认 8080）
-  → prod（阿里云生产，必须人工确认 + 宿主端口）
+build (local Docker build/push, produces image_ref)
+  → local (local Docker / k3s, optional)
+  → test (Tencent Cloud test, 8080 by default)
+  → prod (Alibaba Cloud production, manual confirmation + host port required)
 ```
 
-- 每个阶段是独立 run，失败只停在当前阶段；后续阶段复用同一个 `image_ref`，不重复构建。
-- `auto=true` 时构建/本地/测试成功后自动推进；**生产阶段永远停在 `ready`**，等 `advance` 带 `confirm_prod=true`。
-- `auto=false` 时每段都需要手动 `advance`。
-- 计划优先按目标名识别环境：名称含「腾讯」= 测试，含「阿里」= 生产；`local-k3s`、名称含「本地/local」、`environment: "local"` 或没有 `ssh_host` 的 kubectl/helm 目标识别为本地。
-- 每个环境默认取一个目标（优先 `primary_target`，否则取第一个）。项目可用 `release_chain: ["目标A", "目标B"]` 显式指定顺序；显式链路不自动补本地/测试/生产槽位。
-- 当前仓库里的项目数据大多没有本地 target，计划会保留「本地阶段未配置，将跳过」的 warning，实际从构建直接进腾讯测试。
-- 构建平台：显式 `build.platforms` 优先；否则只要链路里出现 SSH 远端目标，就默认 `linux/amd64`。顶层 deploy 是本地 k3s、targets 里带腾讯/阿里时，不能沿用本机 arm64 构建。
-- SSH 镜像传输：`ssh_transfer=true` 时本地 tar 使用固定路径并覆盖，远端 `docker load` 后在同一条 SSH 脚本里删除；runner 不需要放行 `rm`。
-- 状态由 `GET /api/releases/:id` 驱动同步：页面每 1.5 秒轮询一次；没有后台线程，页面关掉后链路会停在当前阶段，下次打开再继续。
-- 链路记录落在 `releases` 表，保留条数由 `CICD_RELEASE_KEEP` 控制，只裁终态。
+- Every stage is its own run; a failure stops at the current stage. Later stages reuse the same
+  `image_ref` and never rebuild.
+- With `auto=true`, build/local/test advance automatically; **the production stage always stops at
+  `ready`**, waiting for `advance` with `confirm_prod=true`.
+- With `auto=false`, every stage needs a manual `advance`.
+- Environments are recognized by target name first: a name containing "腾讯" means test, "阿里"
+  means production; `local-k3s`, a name containing "本地/local", `environment: "local"`, or a
+  kubectl/helm target without `ssh_host` counts as local.
+- One target per environment by default (`primary_target` first, otherwise the first one). A project
+  can pin the order with `release_chain: ["TargetA", "TargetB"]`; an explicit chain does not get the
+  local/test/prod slots added automatically.
+- Most projects in this repo have no local target, so the plan keeps a "local stage not configured,
+  will be skipped" warning and goes straight from build to the Tencent test stage.
+- Build platforms: an explicit `build.platforms` wins; otherwise, as soon as the chain contains an
+  SSH remote target, `linux/amd64` is the default. A top-level local-k3s deploy with Tencent/Alibaba
+  targets must not reuse the host's arm64 build.
+- SSH image transport: with `ssh_transfer=true` the local tar uses a fixed path and is overwritten;
+  the remote deletes it inside the same SSH script right after `docker load`, so the runner never
+  needs `rm` allowed.
+- State advances through `GET /api/releases/:id`: the page polls every 1.5 s. No background threads —
+  close the page and the chain sits at its current stage until you come back.
+- Chains live in the `releases` table; `CICD_RELEASE_KEEP` bounds the count and only terminal chains
+  are trimmed.
 
-前端项目卡片新增「整体发布」入口和链路状态条；弹窗内展示阶段、端口、生产确认和实时日志入口。
+Project cards gained a "full release" entry and a chain status bar; the dialog shows stages, ports,
+production confirmation and a live log link.
 
-### 发布环境与端口
+### Release environments and ports
 
-发布目标可以显式标 `environment: "test" | "prod"`；没标时按目标名推断（名称含「腾讯」= 测试，含「阿里」= 生产）。
+A target may declare `environment: "test" | "prod"`; when it does not, the name decides (a name with
+"腾讯" is test, with "阿里" is production).
 
-- 测试目标：`ssh_probe_port` 统一取 `8080`（腾讯云只开放 8080，配置里的旧 `8081/8082` 不再沿用）；发布时仍可显式覆盖。
-- 生产目标：配置里的 `ssh_probe_port` 不作为默认值，`POST /api/projects/:id/deploy`（以及 `pipeline` / `rollback` / webhook）必须传 `port`，否则 400。
-- `ssh_container_port` 是应用容器内监听端口，不属于发布时选择项。
-- 测试环境 `8080` 是独占槽位：SSH Docker 发布前会清掉 publish 8080 的旧容器；k3s Helm 发布前会经 SSH 清掉旧容器并删除所有以 8080 暴露的 K8s Service，保证最新发布的应用拿到 8080。代价是先清后发，新发布失败时旧应用不会自动恢复。
-- 腾讯云 Helm 测试目标需要同时配 `ssh_host` / `ssh_user`，用于释放 8080 上的旧占用。
+- Test targets: `ssh_probe_port` is uniformly `8080` (Tencent Cloud only exposes 8080; the old
+  `8081/8082` in configs is no longer honored). An explicit override at release time still works.
+- Production targets: the configured `ssh_probe_port` is not a default — `POST
+  /api/projects/:id/deploy` (and `pipeline` / `rollback` / webhook) must receive `port`, otherwise 400.
+- `ssh_container_port` is the port the app listens on inside its container; it is not a release-time
+  choice.
+- Test `8080` is an exclusive slot: an SSH Docker release first removes old containers publishing
+  8080; a k3s Helm release removes old containers over SSH and deletes every K8s Service exposing
+  8080, so the newest app gets it. The cost is clear-then-deploy: if the new release fails, the old
+  app does not come back automatically.
+- Tencent Cloud Helm test targets also need `ssh_host` / `ssh_user` to release the old occupant of
+  8080.
 
-腾讯云 k3s 的 API 6443 不对外，compose 里的 `k3s-tunnel` 用 SSH 把远端 6443 转到内网
-`k3s-tunnel:16443`，runner 的 `kubectl` / `helm` 通过
-`data-docker/kubeconfig-tencent-k3s.yaml` 访问。该 kubeconfig 的 `server` 写
-`https://k3s-tunnel:16443`，并带 `tls-server-name: 127.0.0.1` 过 k3s 自签证书校验；
-腾讯云主机上的 containerd 已配置 Docker Hub 镜像（`docker.m.daocloud.io`、
-`docker.1ms.run`），否则 `rancher/mirrored-pause` 拉不下来，Pod 会卡在
-`ContainerCreating`。
+Tencent Cloud k3s does not expose API 6443, so compose's `k3s-tunnel` forwards the remote 6443 to
+`k3s-tunnel:16443` over SSH, and the runner's `kubectl` / `helm` reach it through
+`data-docker/kubeconfig-tencent-k3s.yaml`. That kubeconfig's `server` is
+`https://k3s-tunnel:16443` and it carries `tls-server-name: 127.0.0.1` to pass k3s' self-signed
+certificate check. The Tencent host's containerd is configured with Docker Hub mirrors
+(`docker.m.daocloud.io`, `docker.1ms.run`); otherwise `rancher/mirrored-pause` cannot be pulled and
+pods stick in `ContainerCreating`.
 
-前端「云环境」页以只读为主：按 `ssh_host` 把项目、target、最近一次发布聚到一起；
-「只读快照」会对该主机提交一个固定命令的 runner job，展示 `docker ps` 和
-`k3s kubectl get nodes/pods/svc/deploy,sts`；如果目标是 Helm 方式，runner 还会用
-自己的 `helm` + target 的 kubeconfig 跑一次 `helm list -A`（经 k3s-tunnel 访问集群，
-不依赖宿主机装 helm）。不写 runs 表，也不开放交互式 shell。
+The console "cloud environments" page is mostly read-only: it groups projects, targets and the latest
+release by `ssh_host`. "Read-only snapshot" submits a fixed-command runner job for that host and shows
+`docker ps` plus `k3s kubectl get nodes/pods/svc/deploy,sts`; for Helm targets the runner additionally
+runs `helm list -A` with its own `helm` and the target's kubeconfig (through k3s-tunnel, no host-side
+helm needed). It writes no runs, and opens no interactive shell.
 
-页面上每个项目还有受控动作：Helm 目标可看 `helm history`、做 `rollout restart`；
-SSH Docker 目标可看 `docker logs --tail 200`、重启容器。只读动作任意合法角色可用，
-两个重启动作要求 `human_admin`，前端点击后会打开动作弹窗并直接提交执行，
-弹窗负责展示目标上下文、权限门禁、实时输出和最终状态。动作参数只来自 target 配置
-（`release_name` / `namespace` / `kubeconfig` / `ssh_container`），请求体只选
-`project_id` / `target` / `action`，不接受自由命令；提交记录写入 `env_actions` 表，
-页面上展示最近 5 条审计；任务结束后会把 runner 的 `done/failed/canceled` 回写成
-`success/failed/canceled`，避免审计一直停在“已提交”。
-快照只允许项目里已经配置过的 `ssh_host`；命令写死在 `src/exec.lume` 的
-`env_snapshot_script()`，前端没有输入框。新增动作应继续走预置动作 + runner + 审计，
-而不是任意 shell。
+Each project on that page also has controlled actions: Helm targets get `helm history` and
+`rollout restart`; SSH Docker targets get `docker logs --tail 200` and container restart. Read-only
+actions work for any valid role, the two restarts require `human_admin`. Clicking opens an action
+dialog that submits immediately and shows target context, permission gate, live output and final
+state. Action parameters come only from target config (`release_name` / `namespace` / `kubeconfig` /
+`ssh_container`); the request body only selects `project_id` / `target` / `action` and never carries
+a free-form command. Submissions land in the `env_actions` table, the page shows the last 5 audit
+entries, and when a job ends the runner's `done/failed/canceled` is written back as
+`success/failed/canceled` so the audit does not sit at "submitted" forever.
+Snapshots are only allowed for `ssh_host` values already configured on a project; the commands are
+hard-coded in `env_snapshot_script()` in `src/exec.lume` and there is no input box in the console.
+New actions should keep following preset action + runner + audit, never an arbitrary shell.
 
 ```bash
 curl -u "cicd:$CICDKIT_BASIC_PASS" -X POST \
@@ -280,33 +320,38 @@ curl -u "cicd:$CICDKIT_BASIC_PASS" -X POST \
   -d '{"target":"阿里云","port":"8097"}'
 ```
 
-前端「发布 / 流水线」按钮会弹出目标与端口确认框；生产目标端口为空时不能提交。
+The console's "release / pipeline" button pops a target-and-port confirmation; it will not submit a
+production target with an empty port.
 
-角色参考 `work/knowledge/kb-abac` 的「身份与授权分离」：Basic Auth 用户是身份，
-`/auth/accounts.json` 是该用户在本地的角色授权。compose 默认
-`CICD_ACCOUNTS_ENFORCE=1`，`make auth` 会为当前 `CICDKIT_BASIC_USER` 生成主账号；如果配了
-`CICDKIT_APPROVER_USER`，还会追加一个只有 `human_admin` 的独立终审账号：
+## Identity, roles and the resource table
+
+Roles follow "identity and authorization kept separate" from `work/knowledge/kb-abac`: the Basic Auth
+user is the identity, `/auth/accounts.json` is that user's local role grant. Compose defaults to
+`CICD_ACCOUNTS_ENFORCE=1`; `make auth` generates a primary account for the current
+`CICDKIT_BASIC_USER`, and if `CICDKIT_APPROVER_USER` is set it appends a separate final-approval
+account that only has `human_admin`:
 
 ```json
 {"accounts":{"cicd":{"roles":["agent_operator","human_admin"],"title":"Basic Auth user"}}}
 ```
 
-之后 `?role=` 只能从该账号 `roles` 里选，选未授予的角色不会提权；账号表读不到、
-用户未登记、没有角色都按 fail-closed 拒绝。审计里的 `actor` 会写成
-`cicd (human_admin)`，能回答“谁点的”。本地无认证开发可以显式关掉
-`CICD_ACCOUNTS_ENFORCE=0`，回到旧的 `?role=` 模式；`CICD_ROLE_MAP` 仅作为旧部署的
-兼容路径保留。
+After that `?role=` may only name a role the account holds; naming an ungranted role grants nothing.
+A missing account table, an unregistered user or an account without roles is fail-closed. The audit
+`actor` is written as `cicd (human_admin)`, which answers "who clicked it". Local unauthenticated
+development can set `CICD_ACCOUNTS_ENFORCE=0` to go back to the old `?role=` mode; `CICD_ROLE_MAP`
+remains only as a compatibility path for old deployments.
 
-授权已经从“路由里写死角色”收到一张资源表：`/auth/resources.json` 登记
-`资源 → 可用动作 + 最低角色`，路由只调用 `access.decide(user, resource, action)`。
-`make auth` 首次从 `scripts/resources.default.json` 生成；默认表带
-`defaults_version`，升级时只补缺失资源，不覆盖手工改过的条目。版本追平后不再
-自动补，管理员删掉的默认资源不会在下次 `make auth` 时被重新加回来。
+Authorization has moved from roles hard-coded in routes to a resource table:
+`/auth/resources.json` registers `resource → allowed actions + minimum role`, and routes only call
+`access.decide(user, resource, action)`. `make auth` generates it from
+`scripts/resources.default.json` on first run; the default table carries `defaults_version`, so
+upgrades only add missing resources and never overwrite hand-edited entries. Once versions match it
+stops adding, so a default resource an admin deleted does not reappear on the next `make auth`.
 
-当前默认表：
+Current default table:
 
-| 资源 | 动作 | 最低角色 |
-|---|---|---|
+| Resource | Actions | Minimum role |
+| --- | --- | --- |
 | `agent-query` | `read` | `agent_operator` |
 | `project-read` | `read` | `agent_operator` |
 | `project-visits` | `read` | `human_admin` |
@@ -333,159 +378,198 @@ curl -u "cicd:$CICDKIT_BASIC_PASS" -X POST \
 | `audit-read` | `read` | `agent_operator` |
 | `deploy-prod` | `promote` | `human_admin` |
 
-只读数据接口也纳入资源表：项目、运行、部署、知识库、LLM 掩码配置、云环境、
-云环境动作审计和授权审计都按 `*-read` 资源判定。访客统计可能含访客 IP / 地域，
-单独登记为 `project-visits`，只允许 `human_admin`。身份绑定开启时默认拒绝；
-旧 `?role=` 模式保持“Basic Auth 登录即可读”，避免迁移期把只读页一次性锁死。
+Read-only data endpoints are covered too: projects, runs, deployments, the knowledge base, masked LLM
+config, cloud environments, environment action audit and authorization audit all go through a
+`*-read` resource. Visitor stats can contain visitor IPs/regions, so they are registered separately as
+`project-visits` and only allowed for `human_admin`. With identity binding on, the default is deny;
+the legacy `?role=` mode keeps "logged in with Basic Auth means readable" so migrating does not lock
+every read-only page at once.
 
-发布仍保留 `CICD_DEPLOY_APPROVAL` 的审批链，资源表只是先拦掉没有发布资格的身份；
-`off` 模式下也不会再出现“不带角色就能发布”。资源表读不到、资源或动作未登记、
-角色低于 `min_role` 都拒绝。加新动作先改 `scripts/resources.default.json`，再在
-路由里写清 resource/action，不再在路由里加角色分支。
+Releases still keep the `CICD_DEPLOY_APPROVAL` approval chain; the resource table merely filters out
+identities that are not allowed to publish at all, and even in `off` mode "publish without a role" is
+no longer possible. A missing resource table, an unregistered resource or action, or a role below
+`min_role` all deny. To add an action, change `scripts/resources.default.json` first and then name the
+resource/action in the route — no more role branches inside routes.
 
-每次闸门判定还会写一条 `access_events` 审计：用户、角色、资源、动作、放行/拒绝、
-拒绝原因。运行日志和云环境快照属于 1.5 秒级轮询，只记录拒绝，不记每次放行，
-避免短时间把审计保留窗口冲掉。它和 `env_actions` 分工不同——`access_events` 记“谁被允许/拒绝做这件事”，
-`env_actions` 记“云环境动作最后跑成没跑成”。页面新增「审计」页，分「授权判定」「云环境动作」两个视图：前者可按用户或资源过滤，
-后者按主机过滤；都支持时间范围（`since` / `until`，Unix 秒）和把当前结果导出为 JSON。
-审计默认保留 5000 条（`CICD_AUDIT_KEEP`，最少 100），每次写入后自动裁掉最旧的
-记录，避免长期运行把 SQLite 撑大。云环境动作审计另有 `CICD_ENV_AUDIT_KEEP`，
-只裁终态记录；`submitted` 可能还有 runner job 在跑，必须保留到终态回写完成。
+Every gate decision also writes an `access_events` audit row: user, role, resource, action, allow/deny
+and the deny reason. Run logs and environment snapshots are polled at 1.5 s, so only denials are
+recorded there, not every allow, which would flush the audit retention window within seconds. It
+divides work with `env_actions`: `access_events` records "who was allowed or denied to do this",
+`env_actions` records "did the environment action actually run". The console has an "audit" page with
+two views — "authorization decisions" (filter by user or resource) and "environment actions" (filter
+by host); both support a time range (`since` / `until`, Unix seconds) and export the current result as
+JSON. The audit keeps 5000 entries by default (`CICD_AUDIT_KEEP`, minimum 100) and trims the oldest
+after every write, so long uptime does not bloat SQLite. Environment action audit has its own
+`CICD_ENV_AUDIT_KEEP` and trims only terminal records; a `submitted` action may still have a runner
+job in flight and must be kept until the final state is written back.
 
-`~/.config/cicdkit-lume`（`htpasswd`、`username`、`prometheus.pass`、`health-header`、`accounts.json`、`resources.json`）。
-  浏览器首次访问会弹 Basic 认证框；curl/脚本要带 `-u "<用户名>:<口令>"`。容器健康检查与
-  Prometheus 抓取都用同一份派生文件，改 `.env` 后重跑 `make docker` 即可。
-- **Basic Auth 账号 = 业务身份**：`cicd` 通过身份认证后，角色来自 `/auth/accounts.json` 的
-  `roles`；顶栏只显示该账号被授予的角色。`CICD_DEFAULT_ROLE` 只是首次加载时选哪个默认角色。
-- 指标在 `/metrics/cicdkit`：`/metrics` 被 lume 的 agent-httpd 硬编码占用，脚本层改不了。
-- 直方图只统计改版后跑过的运行：runner 新加了 `started_ts`/`ended_ts`，旧记录没有。
-- 身份边界是 `HTPASSWD_FILE` + 角色口令：Lume 读不到请求头，实现不了上游的 `X-API-Token`。
-- 并行期监控：`cicdkit-lume` 已加入 tsm-hub 的 `cicd-monitor` 网络，Prometheus 里有独立 job `cicdkit-lume` 抓 `/metrics/cicdkit`；正式切换步骤见 `docs/PARITY.md` 的「监控接入」。
+Credential files land in `~/.config/cicdkit-lume` (`htpasswd`, `username`, `prometheus.pass`,
+`health-header`, `accounts.json`, `resources.json`). The first browser visit pops a Basic Auth dialog;
+curl and scripts must send `-u "<user>:<password>"`. Container health checks and Prometheus scrapes
+use the same derived files, so re-run `make docker` after editing `.env`.
 
-## 发布审批闸门
+- **The Basic Auth account is the business identity**: once `cicd` authenticates, its roles come from
+  `roles` in `/auth/accounts.json`, and the top bar only offers those. `CICD_DEFAULT_ROLE` merely
+  decides which role is selected on first load.
+- Metrics live at `/metrics/cicdkit`: `/metrics` is hard-wired by lume's agent-httpd and cannot be
+  changed at the script level.
+- Histograms only cover runs made after this change: the runner gained `started_ts`/`ended_ts` and old
+  records do not have them.
+- The identity boundary is `HTPASSWD_FILE` + role passwords: Lume cannot read request headers, so the
+  upstream's `X-API-Token` is not implementable.
+- Parallel-run monitoring: `cicdkit-lume` has joined tsm-hub's `cicd-monitor` network and Prometheus
+  has a dedicated `cicdkit-lume` job scraping `/metrics/cicdkit`; the cutover steps are in
+  `docs/PARITY.md` under "monitoring".
 
-`src/guard.lume` import `vendor/lume-core/lib/approval.lume`，用**职责分离**模型：
+## Release approval gate
 
-| 角色 | 动作 |
+`src/guard.lume` imports `vendor/lume-core/lib/approval.lume` and uses **separation of duties**:
+
+| Role | Actions |
 | --- | --- |
-| `agent_operator` | `execute`（构建/流水线） |
-| `agent_reviewer` / `agent_reviewer_second` | 一审 / 二审 |
-| `human_admin` | `approve`（发布、改配置、清数据、改项目） |
+| `agent_operator` | `execute` (build/pipeline) |
+| `agent_reviewer` / `agent_reviewer_second` | first / second review |
+| `human_admin` | `approve` (releases, config changes, data clearing, project edits) |
 
-生产目标有三层闸门，缺一不可：
+Production targets have three layers, all required:
 
-- 整体发布链路：生产阶段必须 `human_admin` + `confirm_prod=true`，并且**审批人不能是发起人**（按 Basic Auth 用户名判定）。单账号部署会被明确拒绝，需要第二个 `human_admin` 账号来推进。
-- 单目标发布 / 回滚：目标解析为 `prod` 时同样要求 `human_admin` + `confirm_prod=true`，资源表记 `deploy-prod` 授权审计；`CICD_DEPLOY_APPROVAL=off` 也不会跳过这一层。
-- webhook：机器入口不能确认生产，目标为 `prod` 直接 403；生产只能走整体发布或单目标人工确认。
+- Full release chain: the production stage needs `human_admin` + `confirm_prod=true`, and **the
+  approver must not be the initiator** (judged by Basic Auth user). Single-account deployments are
+  rejected explicitly and need a second `human_admin` account to advance.
+- Single-target deploy / rollback: when the target resolves to `prod` it likewise requires
+  `human_admin` + `confirm_prod=true` and records a `deploy-prod` authorization audit;
+  `CICD_DEPLOY_APPROVAL=off` does not skip this layer.
+- webhook: a machine entry point cannot confirm production — a `prod` target is a straight 403.
+  Production only goes through the full chain or a manual single-target confirmation.
 
-生产目标建议显式标 `targets[].environment=prod`；未标时按名称兜底识别（阿里/生产/线上/正式/prod/prd 视为生产，腾讯/测试/staging 视为测试）。两套都不命中的目标会被当作未知环境，不会自动套生产闸门，新增生产目标务必写显式标记。
+Production targets should declare `targets[].environment=prod`; without it the fallback is the name
+(阿里/生产/线上/正式/prod/prd counts as production, 腾讯/测试/staging as test). A target matching
+neither is treated as unknown and does not automatically get the production gate, so always mark new
+production targets explicitly.
 
-## 脱敏
+## Redaction
 
-两条链路都必须挡住明文密钥：
+Both paths must stop plaintext secrets:
 
-- **写入侧**：`PUT` 项目/LLM 时前端回传 `********` 表示「保持不变」，`merge_secrets`
-  保证库里存的还是旧值。
-- **读出侧**：`GET` 永远不回传明文。运行日志、云环境动作输出（`docker logs` /
-  `helm history`）和诊断提示词都过 `mask_log()`（`SECRET_RE` / `KEY_RE` /
-  `BEARER_RE`），因为构建参数里本来就有 `--build-arg LLM_API_KEY=...`、
-  `-e *_VISIT_PIN=...` 这类真值。项目详情还会对 `build.build_args` 与
-  `ssh_run_args` 里的密钥键逐个掩码；`secret:<名字>` 引用保持可读，PUT 回填时
-  自动还原。控制面读旧日志时仍会 mask；runner 新写入的日志在落盘前就会脱敏。
-- **LLM Key 不再落 `store.db`**：`settings.llm` 只保存 `api_key_ref`，真实值在
-  `.data/secrets/llm_api_key`（0600）。老库首次读取会自动迁移，备份 `store.db`
-  不会再带出 LLM Key。
-- **runner 写入侧**：日志按行过 `redactLog()`（KEY=VALUE、`sk-`、Bearer、
-  `?secret=`、`sshpass -p` 等），`$` 命令行和 `GET /jobs/:id` 返回的 step argv
-  也走同一套掩码；密钥即使出现在 stdout，也不会原样落盘。
-- **基础设施元数据按角色**：`ssh_host` / `ssh_user` / 发布阶段的 `host` /
-  部署记录的 `cluster` 对 `agent_operator` 返回 `********`；
-  `human_admin` / `agent_reviewer` / `agent_reviewer_second` 看原件。项目列表、
-  项目详情、总览、发布计划/详情、部署记录都走这层；PUT 时掩码会从库里回填，
-  不会把 `********` 存成真实 host。
+- **On write**: when the console sends back `********` on a `PUT` to a project or LLM config, it means
+  "keep it unchanged"; `merge_secrets` guarantees the stored value stays the old one.
+- **On read**: `GET` never returns plaintext. Run logs, environment action output (`docker logs` /
+  `helm history`) and diagnosis prompts all pass through `mask_log()` (`SECRET_RE` / `KEY_RE` /
+  `BEARER_RE`), because build args legitimately contain `--build-arg LLM_API_KEY=...` and
+  `-e *_VISIT_PIN=...`. Project detail also masks secret-keyed entries in `build.build_args` and
+  `ssh_run_args`; `secret:<name>` references stay readable and are restored on `PUT`. The control plane
+  still masks when reading old logs, and logs the runner writes are redacted before they hit disk.
+- **The LLM key no longer lives in `store.db`**: `settings.llm` only stores `api_key_ref`; the real
+  value is in `.data/secrets/llm_api_key` (0600). Old databases migrate on first read, so backing up
+  `store.db` no longer leaks the LLM key.
+- **On the runner's write side**: log lines pass through `redactLog()` (`KEY=VALUE`, `sk-`, Bearer,
+  `?secret=`, `sshpass -p`, …), and the `$` command line plus step argv returned by `GET /jobs/:id`
+  use the same masking. A secret that reaches stdout never lands on disk verbatim.
+- **Infrastructure metadata by role**: `ssh_host` / `ssh_user` / the release stage's `host` / a
+  deployment's `cluster` come back as `********` for `agent_operator` and verbatim for `human_admin` /
+  `agent_reviewer` / `agent_reviewer_second`. Project lists, project detail, overview, release
+  plan/detail and deployment records all go through this layer, and a `PUT` refills masks from the
+  database so `********` is never stored as a real host.
 
-### 切换前体检与路径重映射
+### Preflight and path remapping
 
-迁移过来的项目里有一批「cicdkit 容器视角」的绝对路径，宿主机 runner 跑之前必须换成本机
-真实路径，否则第一步就失败：
+Migrated projects carry absolute paths from "inside the cicdkit container"; a host-side runner must
+rewrite them to real local paths or the very first step fails:
 
 ```bash
-make preflight     # 体检：build.context / Dockerfile / kubeconfig / ssh key 是否真实存在
-make remap         # 干跑：按 PATH_MAP 打印「旧路径 → 新路径（存在/不存在）」
-make remap-apply   # 先备份 store.db 再落库
+make preflight     # check: do build.context / Dockerfile / kubeconfig / ssh key really exist
+make remap         # dry run: print "old path → new path (exists/missing)" per PATH_MAP
+make remap-apply   # back up store.db first, then write
 ```
 
-`PATH_MAP` 是「旧前缀:新前缀」的逗号分隔列表，例如本机迁移（把 `<workspace-root>` 换成你自己的工作区根目录）：
+`PATH_MAP` is a comma-separated "old prefix:new prefix" list, e.g. a local migration (replace
+`<workspace-root>` with your own workspace root):
 
 ```bash
 PATH_MAP="/app/data:$PWD/../cicdkit/data-docker,/workspace:$HOME/<workspace-root>/work" \
   LUME_DATA=./.data APPLY=1 ./vendor/lume/bin/lume scripts/remap_paths.lume
 ```
 
-- 只按前缀替换，不看字段名，所以 `helm_values`、`run_args` 里出现的路径也会一起修。
-- 目录存在性判定走父目录条目比对（`read_file(目录)` 给 null、`files(不存在的目录)` 给 `[]`，
-  两个内建都不能直接当判据）。
-- kubectl/helm/local-k3s 的 kubeconfig 为空时，用 `CICD_DEFAULT_KUBECONFIG` 兜底即可
-  （preflight 会读这个 env）；不需要把私钥/kubeconfig 路径写死进项目。
+- Replacement is purely by prefix, not by field name, so paths inside `helm_values` and `run_args` are
+  fixed too.
+- Directory existence is judged by comparing parent directory entries (`read_file(dir)` returns null
+  and `files(missing dir)` returns `[]`; neither built-in is usable as a direct predicate).
+- When a kubectl/helm/local-k3s kubeconfig is empty, `CICD_DEFAULT_KUBECONFIG` is enough (preflight
+  reads that env var); private key and kubeconfig paths do not need to be hard-coded into projects.
 
-### 清洗历史明文密钥
+### Sanitizing plaintext secrets in history
 
-真实历史数据里 `build.build_args`（map 或被拼成 `--build-arg K=V`）与 `ssh_run_args`
-存着 LLM Key 和 `*_VISIT_PIN`。读出口已经挡住，但库里仍是明文，任何能读 `store.db`
-或其备份的人都拿得到。两步处理：
-
-```bash
-make sanitize          # 干跑：只列「哪个项目的哪个字段命中」，不打印明文
-make sanitize-apply    # 先备份 store.db 再写库
-```
-
-- 判定逻辑在 `redact.mask_values()`（store_test 里有断言）：字符串形态走 `mask_log()`，
-  map 形态（`build_args: {LLM_API_KEY: "sk-..."}`）整值换成 `********`，不留 `sk-********` 残形；
-  `secret:` 引用会跳过，不会被二次掩码。
-- 历史运行/部署的 json 里存着当初执行过的命令行，也会按字符串级脱敏（报告里单列 `history:`）。
-- 幂等：清洗完再跑一次全部 `clean`。
-- **是有损操作**：这些参数会变成掩码 `********`，依赖它们注入密钥的构建会失效。
-  修法见下一节：`make migrate-args-apply` 把掩码改成 `secret:<名字>` 引用，值放
-  `.data/secrets/`，构建照旧、日志里不再出现密钥。
-
-### 构建参数里的密钥（`secret:<名字>`）
-
-清洗把 `build_args` 里的密钥换成了 `********`，值没了构建就跑不起来。现在改成**引用**：
+Real history has the LLM key and `*_VISIT_PIN` stored in `build.build_args` (a map, or flattened into
+`--build-arg K=V`) and in `ssh_run_args`. The read path already blocks them, but the database still
+holds plaintext, and anyone who can read `store.db` or a backup gets it. Two steps:
 
 ```bash
-make migrate-args        # 干跑：列出 ******** → secret:<名字> 的映射
-make migrate-args-apply  # 落库（先备份 store.db）
-make secret NAME=lume_crm_llm_api_key VALUE=sk-...   # 真实值只写进 .data/secrets/<名字>（0600）
+make sanitize          # dry run: list "which project, which field" matches; never print plaintext
+make sanitize-apply    # back up store.db first, then write
 ```
 
-- 引用写法：`build_args` 的某个值写成 `secret:<名字>`，对应 `<LUME_DATA>/secrets/<名字>`（一行）。
-- 解析在 `src/secrets.lume`，翻译发生在 `exec.build_steps`：命令行只留 `--build-arg LLM_API_KEY`（不带 `=值`），值进 step 的 `env`，docker 会从进程环境读——所以**argv、日志、`ps` 输出里都没有密钥**（runner 只打印 argv，不打印 env）。
-- 为什么不用控制面环境变量：Lume 的 `env()` 把名字里含 `API_KEY / TOKEN / SECRET / PASSWORD / CREDENTIAL` 的变量屏蔽成 `null`，而构建参数恰好最爱叫 `*_API_KEY`，走环境变量根本读不到。
-- 文件缺失时**不降级成空值**，直接拒绝构建并指出该建哪个文件：`构建参数 LLM_API_KEY：缺少密钥文件 ./.data/secrets/lume_crm_llm_api_key`。
-- 实测（真容器对）：Dockerfile 里 `ARG LLM_API_KEY` + `RUN test -n "$LLM_API_KEY"` 能拿到值、
-  构建成功，而整份日志里搜不到密钥值，命令行只留 `--build-arg LLM_API_KEY`。
-- 名字规则 `<项目名净化>_<参数名小写>`，只允许 `[A-Za-z0-9._-]`（它会拼进路径，`/` 与 `..` 一律拒）。
-- 文件 `0600` 是宿主机直跑（`make dev` / `make runner`）的默认。走 compose 时控制面是
-  uid 10001，读不了宿主机 0600 的文件，会报「密钥文件不可读（权限或容器 uid 不匹配）」——
-  此时 `chmod 0644 .data/secrets/*` 再 `chmod 0755 .data/secrets`，或改成用容器自己的卷存密钥。
+- The rule lives in `redact.mask_values()` (store_test asserts it): string forms go through
+  `mask_log()`, map forms (`build_args: {LLM_API_KEY: "sk-..."}`) are replaced wholesale with
+  `********`, never leaving an `sk-********` remnant; `secret:` references are skipped and not masked
+  twice.
+- The JSON of historical runs/deployments contains the command lines that were executed, so it is
+  sanitized at the string level too (reported separately as `history:`).
+- Idempotent: a second run reports everything `clean`.
+- **It is lossy**: those arguments become `********` and builds that rely on them to inject secrets
+  break. The fix is the next section: `make migrate-args-apply` turns the masks into `secret:<name>`
+  references with the value in `.data/secrets/`, so builds keep working and logs never show the key.
 
-## A2A 与 peer 面（取代 `internal/a2a`）
+### Secrets in build args (`secret:<name>`)
 
-两个面并存，与上游 cicdkit 的 `internal/a2a` 同形，能力全部**只读**：
-项目总览、最近运行、最近部署、知识库摘要、能力自述。写入原语（触发流水线、删项目、
-SSH、registry 操作）一律不进这两面——发布只能走人工审批闸门。
+Sanitizing replaced the secret values in `build_args` with `********`, so builds stopped working.
+They are now **references**:
 
-> 可直接运行的调用示例：`make a2a-demo`（读 Agent Card、发查询、按 task id 回查），
-> 完整参数与错误码见 [`docs/A2A-USAGE.md`](docs/A2A-USAGE.md)。
+```bash
+make migrate-args        # dry run: list the ******** → secret:<name> mapping
+make migrate-args-apply  # write it (backs up store.db first)
+make secret NAME=lume_crm_llm_api_key VALUE=sk-...   # real value only into .data/secrets/<name> (0600)
+```
 
-- **标准面**：`GET /.well-known/agent-card.json` 公开发现；`POST /a2a` 走 JSON-RPC
-  （`message/send` / `tasks/get` / `tasks/cancel`）。任务落 SQLite（`a2a_tasks` 表），
-  状态机沿用规范取值（`completed` / `rejected` / `input-required` …）；续跑只允许
-  对 `input-required` 的任务补参数，终结态给 `-32004`，处理中给 `-32005`。
-  Card 里的 url 来自 `CICDKIT_A2A_PUBLIC_URL`（读不到 Host 头，见环境变量表）。
-- **peer 面**：`GET /peer/health` + `GET /peer/tools` + `POST /peer/invoke`
-  （`POST /peer/relay` 保留但回 410，上游同样退役）。签名协议与
-  `internal/a2a/peer.go` 字节级一致，可直接和 lume-a2a / tsm-hub 互通：
+- Reference syntax: a value in `build_args` is `secret:<name>`, pointing at `<LUME_DATA>/secrets/<name>`
+  (one line).
+- Resolution is in `src/secrets.lume` and translation in `exec.build_steps`: the command line only
+  carries `--build-arg LLM_API_KEY` (no `=value`), the value goes into the step's `env`, and docker
+  reads it from the process environment — so **argv, logs and `ps` output never contain the secret**
+  (the runner prints argv, not env).
+- Why not control-plane environment variables: Lume's `env()` masks names containing
+  `API_KEY / TOKEN / SECRET / PASSWORD / CREDENTIAL` to `null`, and build args are exactly the things
+  called `*_API_KEY`, so that route cannot read them at all.
+- A missing file does **not** degrade to an empty value: the build is refused and the missing file is
+  named: `构建参数 LLM_API_KEY：缺少密钥文件 ./.data/secrets/lume_crm_llm_api_key`.
+- Measured against a real container pair: a Dockerfile with `ARG LLM_API_KEY` + `RUN test -n
+  "$LLM_API_KEY"` sees the value and builds, while the secret string appears nowhere in the log and
+  the command line only shows `--build-arg LLM_API_KEY`.
+- Naming rule `<sanitized project>_<lowercased arg>`, only `[A-Za-z0-9._-]` allowed (it becomes a path,
+  so `/` and `..` are rejected).
+- `0600` is the default for host-side runs (`make dev` / `make runner`). Under compose the control
+  plane is uid 10001 and cannot read host `0600` files, reporting "secret file unreadable (permission
+  or container uid mismatch)" — then `chmod 0644 .data/secrets/*` and `chmod 0755 .data/secrets`, or
+  store secrets in the container's own volume.
+
+## A2A and the peer surface (replacing `internal/a2a`)
+
+Two surfaces coexist, shaped like upstream cicdkit's `internal/a2a`, and every capability is
+**read-only**: project overview, recent runs, recent deployments, knowledge-base summary,
+capability self-description. Write primitives (triggering pipelines, deleting projects, SSH, registry
+operations) never enter either surface — releases only go through the human approval gate.
+
+> Runnable example: `make a2a-demo` (read the Agent Card, send a query, look it up by task id).
+> Full parameters and error codes: [`docs/A2A-USAGE.md`](docs/A2A-USAGE.md).
+
+- **Standard surface**: `GET /.well-known/agent-card.json` for public discovery; `POST /a2a` speaks
+  JSON-RPC (`message/send` / `tasks/get` / `tasks/cancel`). Tasks land in SQLite (`a2a_tasks`) and the
+  state machine uses the spec values (`completed` / `rejected` / `input-required` …); resuming is only
+  allowed for `input-required` tasks to supply args, a terminal task gives `-32004` and an in-flight
+  one `-32005`. The Card's url comes from `CICDKIT_A2A_PUBLIC_URL` (no Host header available, see the
+  env table).
+- **Peer surface**: `GET /peer/health` + `GET /peer/tools` + `POST /peer/invoke` (`POST /peer/relay`
+  is kept but answers 410, retired upstream too). The signing protocol is byte-identical to
+  `internal/a2a/peer.go` and interoperates with lume-a2a / tsm-hub directly:
 
   ```
   sig   = HMAC-SHA256(KEY, node \n ts \n nonce \n scope)
@@ -494,153 +578,236 @@ SSH、registry 操作）一律不进这两面——发布只能走人工审批�
   derived: KEY = HMAC-SHA256(CICDKIT_PEER_ROOT, "peer:" + node)
   ```
 
-  入站一律走 query（`?node=&ts=&nonce=&sig=`），因为 Lume 的 route handler 读不到
-  请求头。时间窗默认 ±120s，签名常量时间比较。**derived 模式不再回退共享密钥**：
-  配了 ROOT 就只认派生密钥（否则拿共享密钥签一个能过的串就能绕过整套信任）。
+  Inbound always uses the query (`?node=&ts=&nonce=&sig=`) because Lume route handlers cannot read
+  request headers. The time window is ±120 s by default and signatures are compared in constant time.
+  **derived mode never falls back to the shared key**: once ROOT is configured only derived keys are
+  accepted (otherwise signing one valid string with the shared key would bypass the whole trust chain).
 
-  未配凭据时整面 fail-closed 关闭（返回 200 + `unauthorized:true` + 原因，与上游一致）。
+  With no credentials the surface is fail-closed (200 + `unauthorized:true` + reason, same as upstream).
 
-与上游的一处有意差异：`GET /a2a` 上游是 302 到 `/`，Lume 的路由信封发不出 `Location`
-头，与其给一个没有 Location 的 302，不如明确回 **405** 并说明「JSON-RPC 走 POST」。
+One deliberate difference from upstream: `GET /a2a` returns 302 to `/` upstream; the Lume route
+envelope cannot emit a `Location` header, so instead of a 302 without one it answers **405** and says
+"JSON-RPC goes to POST".
 
-## 外部 CI 触发（webhook）
+## External CI trigger (webhook)
 
-给 GitLab/Jenkins/CNB 这类外部 CI 留的入口：它们没有飞书身份、也拿不到角色，所以不走角色闸门，靠共享密钥自证。
+An entry point for external CI such as GitLab/Jenkins/CNB: they have no Feishu identity and no roles,
+so they skip the role gate and prove themselves with a shared secret.
 
 ```bash
-export CICD_HOOK_KEY=$(openssl rand -hex 24)   # 不设就是不启用，接口返回 503
+export CICD_HOOK_KEY=$(openssl rand -hex 24)   # unset means disabled, the endpoint returns 503
 curl -u "cicd:$CICDKIT_BASIC_PASS" -X POST "http://127.0.0.1:8096/api/webhook/lume-crm" \
   -H 'Content-Type: application/json' \
   -d "{\"secret\":\"$CICD_HOOK_KEY\",\"tag\":\"v1.2.3\",\"method\":\"ssh\",\"target\":\"阿里云\"}"
 ```
 
-- `/api/*` 仍受 Basic Auth 保护：外部 CI 除了 `CICD_HOOK_KEY`，还要带 Basic Auth 凭据；它不参与角色闸门。
-- 只收 `POST`；`id` 缺失 400、项目不存在 404。
-- 密钥优先放 body 的 `secret`，不会进代理日志、浏览器历史和 Referer；旧调用仍兼容 `?secret=`，但新接入不要再走 query。Lume 的请求对象不暴露请求头，`X-Webhook-Secret` 没做。
-- body 全部可选：`tag`（覆盖自动时间戳 tag，只允许 `[A-Za-z0-9][A-Za-z0-9._-]*`，最长 128，否则 400）、`method`（受同一套白名单约束，非法 400）、`target`（不存在 400）、`port`（生产 SSH 目标必填，否则 400）。
-- 成功返回 `202` 和 `run_id` —— 只是**受理**，进度照样去 `/api/runs/:id` 看。
-- 触发的是 `pipeline`（构建 + 部署），`trigger` 记为 `webhook`，方便在运行列表里区分人点还是机器点。
-- 自测：`scripts/test_gate.sh` 覆盖 503 / 401 / 404 / 400 四条拒绝路径（`CICD_HOOK_KEY=testkey` 起临时实例）。
+- `/api/*` is still behind Basic Auth: external CI needs the Basic credentials in addition to
+  `CICD_HOOK_KEY`; it just does not participate in the role gate.
+- Only `POST` is accepted; a missing `id` is 400, an unknown project 404.
+- Put the secret in the body's `secret`: it avoids proxy logs, browser history and Referer. Old callers
+  may still use `?secret=`, but new integrations should not. Lume's request object exposes no headers,
+  so `X-Webhook-Secret` is not implemented.
+- Every body field is optional: `tag` (overrides the automatic timestamp tag, only
+  `[A-Za-z0-9][A-Za-z0-9._-]*`, max 128, otherwise 400), `method` (same allow-list, illegal → 400),
+  `target` (unknown → 400), `port` (required for production SSH targets, otherwise 400).
+- Success returns `202` and a `run_id` — that only means **accepted**; follow progress via
+  `/api/runs/:id`.
+- It triggers `pipeline` (build + deploy) and records `trigger` as `webhook`, so the run list shows
+  whether a human or a machine started it.
+- Self-test: `scripts/test_gate.sh` covers four rejection paths (503 / 401 / 404 / 400) against a
+  temporary instance started with `CICD_HOOK_KEY=testkey`.
 
-**建议**：对外暴露时把 webhook 单独走内网或加 `HTPASSWD_FILE`；密钥一旦泄漏，等于把「随时触发发布」的能力给了对方。发布本身仍受 `CICD_DEPLOY_APPROVAL` 约束吗？——**不受**：webhook 走 `jobs.start(..., "pipeline")` 与人工点「流水线」同一条路径，闸门只管 `/deploy`。需要更严时把 `method` 不传、只让它构建。
+**Suggestion**: when exposing this externally, keep the webhook on an internal network or put it
+behind `HTPASSWD_FILE`; a leaked key hands someone the ability to trigger a release at will. Is the
+release itself still bound by `CICD_DEPLOY_APPROVAL`? — **No**: the webhook goes through
+`jobs.start(..., "pipeline")`, the same path as clicking "pipeline", and the gate only guards
+`/deploy`. If you need it stricter, omit `method` so it can only build.
 
-## 脚手架生成
+## Scaffolding generation
 
-`/api/projects/:id/generate` 补两样东西：`Dockerfile`（项目里没有才生成）和 k8s 清单（部署方式是 `kubectl-apply` / `local-k3s` 且没有 `manifest_path` 时才生成）。
+`/api/projects/:id/generate` fills in two things: a `Dockerfile` (only if the project has none) and k8s
+manifests (only when the deploy method is `kubectl-apply` / `local-k3s` and there is no
+`manifest_path`).
 
-- 语言靠标记文件识别：`go.mod`→go、`package.json`→node、`requirements.txt`/`pyproject.toml`→python、`pom.xml`→java-maven、`build.gradle`→java-gradle、`Cargo.toml`→rust；都认不出就明确报错，不猜。
-- 默认只预览：返回 `dockerfile` / `manifest` 两段 `{path, content}` 和 `config_updates`，一个字都不写。
-- `?apply=1` 才落盘，并回写 `build.dockerfile`、`deploy.manifest_path`，顺带补 `deploy.container` 和 `build.image_repo`（空着才补）。
-- **已有文件永不覆盖**；所有写入都限制在该项目的 `build.context` 内（`..` 逃逸直接拒绝）。
-- 二次调用返回 `needs_any: false`，幂等。
+- Languages are detected by marker files: `go.mod`→go, `package.json`→node,
+  `requirements.txt`/`pyproject.toml`→python, `pom.xml`→java-maven, `build.gradle`→java-gradle,
+  `Cargo.toml`→rust; anything unrecognized is an explicit error, never a guess.
+- Preview by default: it returns `dockerfile` / `manifest` as two `{path, content}` blocks plus
+  `config_updates`, and writes nothing.
+- With `?apply=1` it writes and updates `build.dockerfile` and `deploy.manifest_path`, filling in
+  `deploy.container` and `build.image_repo` only when they are empty.
+- **Existing files are never overwritten**; every write is confined to the project's `build.context`
+  (`..` escapes are rejected).
+- A second call returns `needs_any: false` — idempotent.
 
-## 自测
+## Self-tests
 
 ```bash
-make test     # store 39 + exec 61 + gate 24
+make test     # store 77 + exec 75 + access + generate 26 + a2a 47 + agent 15 + deploy-port 11 + release + gate 108 + runner go test
 ```
 
-- `scripts/store_test.lume`：建库/迁移/掩码合并/时间列/清理，含明文密钥清洗的两种形态。
-- `scripts/exec_test.lume`：argv 计划的 61 个断言（含 ssh 四步、helm set 顺序、kubeconfig 缺失）。
-- `scripts/test_gate.sh`：起临时实例（runner 指向死端口 `127.0.0.1:9`），验证闸门 403、
-  本地存储 404、`overview connected:false`、`health runner_ok:false`、建删项目、静态站 200。
+- `scripts/store_test.lume` (77): create/migrate/mask-merge/time columns/cleanup, including both forms
+  of plaintext secret sanitizing.
+- `scripts/exec_test.lume` (75): argv plan assertions (the four SSH steps, helm set order, missing
+  kubeconfig).
+- `scripts/access_test.lume`: identity binding, resource table, fail-closed, mask refill.
+- `scripts/generate_test.lume` (26): scaffold generation and idempotency.
+- `scripts/a2a_test.lume` (47), `scripts/agent_test.lume` (15): the A2A state machine and the
+  Text2SQL allow-list.
+- `scripts/deploy_port_test.lume` (11), `scripts/release_test.lume`: port slots and the full release
+  chain.
+- `scripts/test_gate.sh` (108): starts a temporary instance with the runner pointed at a dead port
+  (`127.0.0.1:9`) and checks gate 403, local-store 404, `overview connected:false`,
+  `health runner_ok:false`, project create/delete and static site 200. On failure it keeps
+  `lume.log` / `store.db` / the second instance's log in `/tmp/cicdkit-gate-fail-<ts>/`.
+
+## CI
+
+`.github/workflows/ci.yml` runs "syntax → types → bundle → the whole self-test chain" as one build on
+`ubuntu-latest` (push to main, pull requests, manual dispatch; older runs on the same ref are canceled
+and the job times out after 25 minutes). It needs no secrets:
+
+1. `npm ci` — `package-lock.json` is committed and `setup-node` uses the npm cache.
+2. `make check` — `lume --check` over the entry point and every module.
+3. `make typecheck` — `tsc -p tsconfig.json`, also a prerequisite of `make test`.
+4. `make ui` — esbuild bundles `www/app.js`.
+5. `make test` — store / exec / access / generate / a2a / agent / deploy-port / release / gate plus
+   runner `go test`.
+
+A clean checkout has no sibling directories, so `make vendor` pulls the release assets
+(`LUME_VERSION` / `LUME_CORE_TAG`). On failure the `Keep failure evidence` step uploads
+`/tmp/cicdkit-gate-fail-*/*` as the `gate-failure-evidence` artifact, so you do not have to dig
+through the runner's temporary directory.
 
 ## Docker
 
 ```bash
-make docker        # 控制面 + runner 双服务 → http://127.0.0.1:18107
-make auth       # 生成 Basic Auth 凭据到 ~/.config/cicdkit-lume（已存在则不动）
-make backup     # SQLite 在线备份到 .data/backups/store-<ts>.db，保留 BACKUP_KEEP（默认 14）份
+make docker        # control plane + runner, two services → http://127.0.0.1:18107
+make auth       # generate Basic Auth credentials into ~/.config/cicdkit-lume (no-op if present)
+make backup     # online SQLite backup to .data/backups/store-<ts>.db, keeping BACKUP_KEEP (default 14)
 make docker-logs
 make docker-down
 ```
 
-- 控制面端口 **18107**，只发布到 `127.0.0.1`；runner 仅 `expose 8899`，不出宿主机。
-- `./.data` 挂成**可写**（SQLite + 日志），`./.data/logs` 同时挂给 runner——
-  两者必须指向同一个卷，否则前端永远看到空日志（增量读按字节偏移）。
-- 项目目录必须**以相同绝对路径**挂进两个容器，否则 docker daemon 解析 `build.context` 会失败。
-  所以 compose 里的 `PROJECTS_ROOT`（宿主项目根，绝对路径）**必填**，`make docker` 会自动带上
-  `PROJECTS_ROOT=$(WORK)`；直接 `docker compose up` 会明确报「required variable 缺失」而不是
-  悄悄映射到 `/projects`。
-- `LEGACY_DATA`（默认 `../cicdkit/data-docker`）按宿主原路径只读挂入：项目配置里的
-  `ssh_key_path` / `kubeconfig` 存的就是那个绝对路径，映射到别的目录只会让 SSH 找不到私钥。
-  `make docker` 同时把 `CICD_DEFAULT_KUBECONFIG` 指到 `<LEGACY_DATA>/kubeconfig-cicd`。
-- `./.data/secrets/*`（`make secret` 写、0600）在 Docker Desktop 下对容器 uid 10001
-  仍然可读（宿主 uid 被映射成容器用户），不需要为了容器放宽到 0644。
-- lume 二进制从既有镜像取（`LUME_BIN_IMAGE`，默认 `lume-bin:0.14.2`）：
-  lume 是静态 C 单二进制，release 包在本机网络下不可达。
+- The control plane listens on **18107** and is published to `127.0.0.1` only; the runner just
+  `expose 8899` and never leaves the host.
+- `./.data` is mounted **writable** (SQLite + logs) and `./.data/logs` is also mounted into the
+  runner — both must point at the same volume, otherwise the console always sees empty logs (incremental
+  reads are by byte offset).
+- Project directories must be mounted into both containers **at the same absolute path**, otherwise
+  the docker daemon cannot resolve `build.context`. Hence `PROJECTS_ROOT` (host project root, absolute)
+  in compose is **required**, and `make docker` passes `PROJECTS_ROOT=$(WORK)` automatically; a bare
+  `docker compose up` reports a missing required variable instead of silently mapping to `/projects`.
+- `LEGACY_DATA` (default `../cicdkit/data-docker`) is mounted read-only at its original host path:
+  the `ssh_key_path` / `kubeconfig` in project config store exactly that absolute path, and mapping it
+  elsewhere only makes SSH miss the private key. `make docker` also points `CICD_DEFAULT_KUBECONFIG`
+  at `<LEGACY_DATA>/kubeconfig-cicd`.
+- `./.data/secrets/*` (written by `make secret`, 0600) stays readable for container uid 10001 under
+  Docker Desktop (the host uid is mapped), so no need to relax it to 0644 for containers.
+- The lume binary comes from an existing image (`LUME_BIN_IMAGE`, default `lume-bin:0.14.2`): lume is
+  a static single C binary and the release assets are unreachable from this machine's network.
 
-## 已知限制与运维提醒
+## Known limits and operational notes
 
-- **角色身份绑定默认开启**：compose 注入 `CICD_ACCOUNTS_ENFORCE=1`，角色只能来自
-  Basic Auth 用户对应的账号表；账号表缺失/用户未登记/无角色都 fail-closed。只有显式设
-  `CICD_ACCOUNTS_ENFORCE=0` 才回到旧的 `?role=` 自报模式。`CICD_ROLE_MAP` 的 `?pass=` 仍在 query 里，
-  只作为旧部署兼容路径，不建议新部署使用；前端只把口令放 `sessionStorage`，不持久化，
-  身份模式开启时会主动清掉旧口令。即使如此，query 仍可能进入反向代理访问日志，生产应使用 Basic Auth 身份模式。
-  另一个坑：`env()` 会把名字里含 `TOKEN`/`SECRET`/`PASSWORD` 的变量对脚本层脱敏成 `null`，所以这个变量
-  只能叫 `CICD_ROLE_MAP`（叫 `CICD_ROLE_TOKENS` 会永远读不到值，看起来像"口令全没生效"）。
-- **`patch_run` 是读-改-写，没有事务**（Lume 的 SQL 护栏不开放事务，也没有进程内互斥）。
-  已做的是「阶段没变化就不写库」把触发次数压到最低；单人多标签页同时盯同一运行仍有极窄的覆盖窗口。
-- **启动对账**：进程启动时把库里 `running` / `queued` 的运行各问一次 runner——job 还在就保持，
-  runner 重启后丢表的标 `interrupted`（`jobs.sync` 的既有语义），runner 不可达则维持原状不乱改。
-  之前只在前端轮询时才对账，没人看就会留下几天前的「运行中」。
-- **发布后探针在控制面进程里发 HTTP**：URL 取项目的 `probe.url`，超时取 `probe.timeout`（默认 6s，上限 15s），
-  结果只写进部署记录（`ok`/`fail`/`err`/`skip`），不改变发布结论。控制面跑在容器里，
-  配成 `127.0.0.1` 的目标探到的是容器自身，结果只能参考；没有 `probe.url` 的项目记 `skip`。
-  https 目标依赖镜像里的 CA：静态 lume 编的是 Debian 的 OpenSSL 默认路径，alpine 上没有，
-  所以镜像显式设了 `SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt`（缺了会一律 `TLS handshake failed`）。
-  目标被安全组/端口策略挡住时同样记 `err`——那是「控制面探不到」，不是站点挂了。
-- **`sql_query` 单次最多回 200 行**：超过会静默截断。`store.run_rows()` / `deployment_rows()` 因此
-  强制带 `LIMIT/OFFSET`，指标和历史清洗都按 200 行分页遍历；新增取数时不要再写不带 limit 的全表查询。
-- **日志读取走 runner 区间接口**：`GET /jobs/:id/log?from=…&max=…` 每次最多回 256 KiB，控制面优先用它；runner 重启丢了 job 或老运行没有 `job_id` 时，才回落到共享日志目录按整个文件读。
-- **日志超过 16 MiB 有双层兜底**：runner 把文件封顶在 `RUNNER_LOG_MAX_BYTES`（默认 16 MiB − 8 KiB）并追加一行封顶标记；
-  控制面的 `read_file` 对超限文件是**抛错而非截断**，所以接口侧再用 `try()` 兜住——遇到老 runner 或人为塞进来的超大日志也返回 200，
-  带 `truncated` / `log_note`，前端顶部提示，完整日志去看控制面的 `<LUME_DATA>/logs/<run_id>.log`。
-- **`write_file` 也有 16 MiB 上限**：控制面侧无法用 DSL 自己生成超大文件（自测里的 17 MiB 日志样本由 Makefile 用 dd 预置）。
-  runner 是 Go 写的，写日志不受这条限制，但控制面读回来时仍受 16 MiB 读取上限约束，所以才有上面的封顶。
-- **归档按条数保留**：`runs_archive` + `logs-archive/` 受 `CICD_ARCHIVE_KEEP`（默认 1000）约束，
-  每次归档后裁剪最老的；`CICD_RUN_KEEP` 管的是活跃运行，两者独立。
-  超过 16 MiB 的日志归档不了，`log_archived=false` 且原文件保留在 `logs/` 里。
-- **SQLite 用 WAL**：lume 的 SQL 护栏不放行 `PRAGMA`（`sql_write` 只收 DML/`CREATE TABLE`，
-  `sql_query` 只收 `SELECT`），所以由容器入口脚本 `entrypoint.sh` 在 lume 打开库之前用
-  `sqlite3 store.db 'PRAGMA journal_mode=WAL;'` 切一次；`journal_mode` 是文件头属性，之后连接沿用。
-  **备份要带 `.data/store.db-wal` 和 `store.db-shm`**，或者先停容器再拷（WAL 里可能还有未 checkpoint 的提交）。
-  入口脚本失败不阻塞启动，会退回 rollback journal。
-- **按 IP 限流默认开**（`RATE_LIMIT_RPS=20`）：令牌桶在 POSIX 共享内存里，按对端 IP 计（配了
-  `RATE_LIMIT_TRUSTED_PROXIES` 才信 `X-Forwarded-For`）。关了 Basic Auth 仍可设 0 关闭；
-  反向代理后一定要配 trusted proxies，否则所有客户端会共用代理那一个桶。
-- **慢路径 worker 池可用 `LUME_WORKERS` 调**（默认 8）：每个 worker 是一个 fork 进程，常驻约 15MB。
-  池太小会让两个 150s 的诊断请求堵死 API；内存紧张时下调到 4，代价是并发慢请求的排队。
-- **SQLite 不能建索引**：DDL 护栏只允许 `CREATE TABLE`，`CREATE INDEX` 被拒。当前 200 来条记录无所谓，
-  记录量上百倍增长后列表查询会变慢，到那时得换存储层而不是硬扛。
-- **runner 的任务表只在内存里**：重启即丢，控制面会把还在跑的运行标成 `interrupted`（不会再标成 running 干等）。
-- **A2A 任务表有保留上限**：每次 `message/send` 都落一条，默认保留 1000 条
-  （`CICD_A2A_TASK_KEEP`，最少 10）。只裁 `completed`/`rejected`/`canceled` 等终态，
-  `submitted`/`working`/`input-required` 不参与，避免删掉正在排队的任务。任务记录里只有能力名/参数/结果摘要，
-  不含日志原文。
-- **peer 面不加密**：签名保证不可伪造/篡改，但明文传输；不要经此通道传密码、密钥、证件号。
-  防重放只是时间窗级别（同一 nonce 在窗口内重放仍会过）。
+- **Role identity binding is on by default**: compose injects `CICD_ACCOUNTS_ENFORCE=1`, so roles can
+  only come from the account table entry matching the Basic Auth user; a missing table, an
+  unregistered user or no roles is fail-closed. Only an explicit `CICD_ACCOUNTS_ENFORCE=0` returns to
+  the old self-reported `?role=` mode. `CICD_ROLE_MAP`'s `?pass=` still travels in the query as a
+  compatibility path for old deployments and should not be used for new ones; the console keeps
+  passwords in `sessionStorage` only, never persists them, and clears old ones when identity mode is
+  on. Even so, a query can end up in a reverse proxy's access log, so production should use Basic Auth
+  identity mode. Another trap: `env()` masks names containing `TOKEN`/`SECRET`/`PASSWORD` to `null` for
+  the script layer, so this variable can only be called `CICD_ROLE_MAP` (naming it
+  `CICD_ROLE_TOKENS` would always read empty and look like "none of the passwords work").
+- **`patch_run` is read-modify-write with no transaction** (Lume's SQL guard exposes no transactions
+  and there is no in-process mutex). What is done is "do not write when the stage did not change", to
+  minimize the number of writes; two tabs watching the same run still have a very narrow overwrite
+  window.
+- **Reconciliation on startup**: at process start, every `running` / `queued` run in the database is
+  asked of the runner once — still there means keep it, a job lost to a runner restart is marked
+  `interrupted` (existing `jobs.sync` semantics), and an unreachable runner changes nothing. Previously
+  reconciliation only happened while the console was polling, so nobody watching left "running" rows
+  from days ago.
+- **The post-release probe sends HTTP from the control-plane process**: the URL is the project's
+  `probe.url`, the timeout is `probe.timeout` (6 s default, 15 s max), and the result only goes into
+  the deployment record (`ok`/`fail`/`err`/`skip`); it never changes the release verdict. Inside a
+  container, a `127.0.0.1` target probes the container itself, so that result is indicative only;
+  a project without `probe.url` records `skip`. https targets depend on the image's CA bundle: static
+  lume is built for Debian's OpenSSL default paths, which alpine does not have, so the image sets
+  `SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt` explicitly (without it everything is
+  `TLS handshake failed`). A target blocked by a security group or port policy also records `err` —
+  that is "the control plane cannot reach it", not "the site is down".
+- **`sql_query` returns at most 200 rows per call**: excess is silently truncated. `store.run_rows()` /
+  `deployment_rows()` therefore always carry `LIMIT/OFFSET`, and metrics plus history sanitizing page
+  through in 200-row batches; new queries should never be unbounded full-table scans.
+- **Log reads go through the runner's range endpoint**: `GET /jobs/:id/log?from=…&max=…` returns at
+  most 256 KiB per call and the control plane prefers it; only when a runner restart lost the job or
+  an old run has no `job_id` does it fall back to reading the whole file from the shared log directory.
+- **Logs above 16 MiB have two layers of fallback**: the runner caps the file at
+  `RUNNER_LOG_MAX_BYTES` (16 MiB − 8 KiB by default) and appends a cap marker; the control plane's
+  `read_file` **throws rather than truncates** on an oversized file, so the endpoint wraps it in
+  `try()` — an old runner or an artificially huge log still returns 200 with `truncated` / `log_note`,
+  the console shows a banner, and the full log lives at `<LUME_DATA>/logs/<run_id>.log`.
+- **`write_file` is also capped at 16 MiB**: the control plane cannot produce huge files through the
+  DSL (the 17 MiB log sample in the self-test is pre-created by the Makefile with `dd`). The runner is
+  Go and its log writes are not limited, but reading it back is, which is why the cap exists.
+- **Archives are retained by count**: `runs_archive` + `logs-archive/` are bounded by
+  `CICD_ARCHIVE_KEEP` (default 1000) with the oldest trimmed after each archive; `CICD_RUN_KEEP`
+  governs active runs and the two are independent. Logs above 16 MiB cannot be archived —
+  `log_archived=false` and the original file stays in `logs/`.
+- **SQLite uses WAL**: lume's SQL guard does not allow `PRAGMA` (`sql_write` only takes DML/`CREATE
+  TABLE`, `sql_query` only `SELECT`), so the container entrypoint `entrypoint.sh` runs
+  `sqlite3 store.db 'PRAGMA journal_mode=WAL;'` once before lume opens the database; `journal_mode` is
+  a file-header property and later connections inherit it. **Back up `.data/store.db-wal` and
+  `store.db-shm` too**, or stop the container before copying (the WAL may hold un-checkpointed
+  commits). An entrypoint failure does not block startup and falls back to the rollback journal.
+- **Per-IP rate limiting is on by default** (`RATE_LIMIT_RPS=20`): token buckets live in POSIX shared
+  memory keyed by peer IP (`X-Forwarded-For` is trusted only with `RATE_LIMIT_TRUSTED_PROXIES`). Set it
+  to 0 to disable even with Basic Auth off; behind a reverse proxy always configure trusted proxies,
+  otherwise every client shares the proxy's bucket.
+- **The slow-path worker pool is tunable via `LUME_WORKERS`** (default 8): each worker is a forked
+  process costing roughly 15 MB resident. Too small a pool lets two 150 s diagnosis requests block the
+  API; on memory pressure lower it to 4 and accept queuing of concurrent slow requests.
+- **SQLite cannot create indexes**: the DDL guard only allows `CREATE TABLE`, `CREATE INDEX` is
+  rejected. At a couple hundred records it does not matter; once records grow a hundredfold, list
+  queries slow down and the storage layer has to change rather than being pushed harder.
+- **The runner's job table is in memory only**: a restart loses it, and the control plane marks still-
+  running runs `interrupted` (no longer "running" forever).
+- **The A2A task table is bounded**: every `message/send` inserts a row, 1000 retained by default
+  (`CICD_A2A_TASK_KEEP`, minimum 10). Only terminal states (`completed`/`rejected`/`canceled`, …) are
+  trimmed; `submitted`/`working`/`input-required` never are, so queued work is not deleted. Task rows
+  hold only capability name, args and result summary — no log text.
+- **The peer surface is not encrypted**: signatures prevent forgery and tampering, but transport is
+  plaintext; never send passwords, keys or ID numbers over it. Replay protection is only time-window
+  based (the same nonce replayed within the window still passes).
 
-## 还没做 / 已知取舍
+## Not done / accepted trade-offs
 
-- A2A 六端点（`/.well-known/agent-card.json`、`/a2a`、`/peer/health|tools|invoke|relay`）
-  未移植：它整套建立在 Go 侧的 peer 签名/白名单体系上（`CICDKIT_PEER_*`），Linux
-  进程间互调的语义搬进 lume 意义不大。需要 agent 互调时另起一个 lume 侧 peer 面。
-- `tag_strategy=git-sha` 已放弃，统一时间戳 tag（webhook 可用 body 的 `tag` 指定）。
-- `X-Webhook-Secret` 头不支持，密钥只走 query。
-- 生成器只补 Dockerfile 与 k8s 清单两类；nginx/静态站、compose 文件不生成。
-- 清空运行不会删日志文件，只清库记录。
-- `interrupted` 是新增的运行终态，旧 UI 不认它时按「失败」展示即可。
+- The six A2A endpoints (`/.well-known/agent-card.json`, `/a2a`, `/peer/health|tools|invoke|relay`)
+  were not ported: they all rest on the Go-side peer signing/allow-list system (`CICDKIT_PEER_*`), and
+  moving Linux inter-process semantics into lume buys little. If agent-to-agent calls are needed,
+  stand up a separate lume-side peer surface.
+- `tag_strategy=git-sha` is dropped in favor of a uniform timestamp tag (the webhook can pin one via
+  the body's `tag`).
+- The `X-Webhook-Secret` header is not supported; the secret only travels in the query.
+- The generator only fills in a Dockerfile and k8s manifests; nginx/static sites and compose files are
+  not generated.
+- Clearing runs does not delete log files, only the database records.
+- `interrupted` is a new terminal run state; an old UI that does not know it can display it as
+  "failed".
 
-## 版本
+## Version
 
-`vendor/.vendor-stamp` 记录二进制版本与库来源。本地兄弟 checkout 存在时用它
-（本机最近实测：lume `0.15.1` + lume-core 工作树 `9ecd664`）；单独 clone 时从 GitHub
-release 拉 `LUME_VERSION` / `LUME_CORE_TAG`（默认 `v0.13.1`）。
+`vendor/.vendor-stamp` records the binary version and where the library came from. A local sibling
+checkout is preferred when present (most recent measurement: lume `0.15.3` + lume-core working tree
+`c2fd706`, i.e. tag `v0.15.1`); a standalone clone pulls `LUME_VERSION` (default `v0.15.3`) /
+`LUME_CORE_TAG` (default `v0.15.1`) from GitHub releases.
 
-注意**镜像 tag 不等于二进制版本**：`lume-bin:0.14.x` 这类 tag 只是本机构建时的标签，
-容器里实际跑什么用 `docker exec cicdkit-lume lume --version` 查，别拿 tag 当版本依据。
+Note that an **image tag is not a binary version**: tags like `lume-bin:0.14.x` are just local build
+labels. Check what actually runs with `docker exec cicdkit-lume lume --version` instead of trusting
+the tag.
 
-- `vendor/lume-core/lib/*.lume` **入库**：`src/guard.lume` 按源码路径 import。
-- `vendor/lume/bin/lume` **不入库**：平台相关、体积大，首次 clone 后跑一次 `make vendor`。
-- `vendor/.vendor-stamp` **不入库**：由 vendor 脚本按本机来源生成。
+- `vendor/lume-core/lib/*.lume` is **committed**: `src/guard.lume` imports it by source path.
+- `vendor/lume/bin/lume` is **not committed**: platform-specific and large, so run `make vendor` once
+  after cloning.
+- `vendor/.vendor-stamp` is **not committed**: the vendor script regenerates it from the local source.
