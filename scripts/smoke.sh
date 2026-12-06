@@ -6,7 +6,7 @@ set -uo pipefail
 BASE="${1:-http://127.0.0.1:8096}"
 fail=0
 # 每次请求单独一个输出文件，失败时打印的才是这次的响应，而不是上一轮残留。
-out="$(mktemp -t cicdkit-lume-smoke)"
+out="$(mktemp "${TMPDIR:-/tmp}/cicdkit-lume-smoke.XXXXXX")"
 trap 'rm -f "$out"' EXIT
 
 check() {

@@ -37,8 +37,8 @@ done
 [ -n "$PORT" ] || { echo "✗ 18099-18160 都被占用，没有空闲端口" >&2; exit 1; }
 BASE="http://127.0.0.1:$PORT"
 
-DATA="$(mktemp -d -t cicdkit-lume-test)"
-LOG="$(mktemp -t cicdkit-lume-test-log)"
+DATA="$(mktemp -d "${TMPDIR:-/tmp}/cicdkit-lume-test.XXXXXX")"
+LOG="$(mktemp "${TMPDIR:-/tmp}/cicdkit-lume-test-log.XXXXXX")"
 cd "$ROOT" || exit 1
 LUME_DATA="$DATA" RUNNER_BASE="$DEAD_RUNNER" CICD_DEPLOY_APPROVAL=approve CICD_HOOK_KEY=testkey \
   CICDKIT_PEER_SHARED=gate-shared CICDKIT_PEER_NAME=cicdkit-lume \
@@ -300,8 +300,8 @@ for p in $(seq $((PORT + 1)) 18180); do
 done
 [ -n "$PORT2" ] || { echo "✗ 找不到第二个空闲端口" >&2; exit 1; }
 BASE2="http://127.0.0.1:$PORT2"
-DATA2="$(mktemp -d -t cicdkit-lume-test2)"
-LOG2="$(mktemp -t cicdkit-lume-test2-log)"
+DATA2="$(mktemp -d "${TMPDIR:-/tmp}/cicdkit-lume-test2.XXXXXX")"
+LOG2="$(mktemp "${TMPDIR:-/tmp}/cicdkit-lume-test2-log.XXXXXX")"
 LUME_DATA="$DATA2" RUNNER_BASE="$DEAD_RUNNER" CICD_DEPLOY_APPROVAL=approve \
   CICD_ROLE_MAP='human_admin=hp1;agent_operator=op1' \
   CICDKIT_PEER_ROOT=gate-root CICDKIT_PEER_PEERS=lume-a2a \
