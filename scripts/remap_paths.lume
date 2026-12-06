@@ -107,11 +107,13 @@ func remap_project(node, maps) {
   }
   let ss = try(() => substr(node, 0, 0));
   if (ss.err == null) { return mapped(node, maps, "path", ""); }
+  // 标量在 Linux 版 lume 上 len() 也返回 0：必须同时要求能取到第 0 个元素，
+  // 否则 number/bool 会被当成空数组改写成 []。
   let ln = try(() => len(node));
-  if (ln.err == null) {
+  if (ln.err == null and int(ln.ok) > 0 and try(() => node[0]).err == null) {
     let out = [];
     let i = 0;
-    while (i < len(node)) {
+    while (i < int(ln.ok)) {
       push(out, remap_project(node[i], maps));
       i = i + 1;
     }
