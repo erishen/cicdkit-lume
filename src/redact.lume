@@ -188,6 +188,19 @@ func is_infra_key(k) {
   return false;
 }
 
+// 判定「这是 list」而不是标量：Linux 版 lume 上 len(7) 也返回 0 且不报错，
+// 只有 len 判断会把 number/bool 当成空数组洗成 []（JSON 里的 false 变 []）。
+// 所以还要求取得到第 0 个元素；空 list 本来就没有可清洗的东西，直接放行。
+func list_len(x) {
+  let l = try(() => len(x));
+  if (l.err != null) { return -1; }
+  let n = int(l.ok);
+  if (n <= 0) { return -1; }
+  let e = try(() => x[0]);
+  if (e.err != null) { return -1; }
+  return n;
+}
+
 func scrub_infra_node(node) {
   if (node == null) { return null; }
 
@@ -212,11 +225,11 @@ func scrub_infra_node(node) {
   let ss = try(() => substr(node, 0, 0));
   if (ss.err == null) { return node; }
 
-  let ln = try(() => len(node));
-  if (ln.err == null) {
+  let rl = list_len(node);
+  if (rl >= 0) {
     let out = [];
     let i = 0;
-    while (i < len(node)) {
+    while (i < rl) {
       push(out, scrub_infra_node(node[i]));
       i = i + 1;
     }
@@ -423,11 +436,11 @@ export func mask_values(node, path, acc) {
     return node;
   }
 
-  let ln = try(() => len(node));
-  if (ln.err == null) {
+  let rl = list_len(node);
+  if (rl >= 0) {
     let out = [];
     let i = 0;
-    while (i < len(node)) {
+    while (i < rl) {
       push(out, mask_values(node[i], path + "[" + str(i) + "]", acc));
       i = i + 1;
     }
