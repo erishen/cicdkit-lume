@@ -1,0 +1,74 @@
+// scripts/scrub_test.lume — 脱敏层类型保真回归测试（不启服务器，直接跑 DSL）
+//
+//   LUME_DATA=/tmp/lume_test_scrub ./vendor/lume/bin/lume scripts/scrub_test.lume
+//
+// 防回归背景：redact.lume 的 list_len() 注释记载，Linux 版 lume 上 len(7)==0，
+// 早期曾把 bool/number 当成空 list 洗成 []（JSON 里 true/false 变 []）。该缺陷
+// 已用 x[0] 兜底修掉，但没有任何测试守着——本文件就是那道守门。曾因无覆盖，
+// 一次项目配置 round-trip 把 deploy.ssh_transfer 洗成 []，悄悄关掉 registry-free
+// 搬运开关（docker save→scp→load→run），排查成本很高。
+//
+// 断言：以 agent_operator（can_view_infra=false，真正走 scrub_infra）清洗一个含
+// bool / number / list / 嵌套 / infra-key 的对象，infra-key 必须被掩码，其余
+// 所有标量与 list 必须逐字段原样保留。只读、不碰任何 store（不调 store.*），
+// LUME_DATA 仅因模块依赖需要而设。
+
+import "../src/redact.lume" as redact;
+
+let st = { fails: 0, checks: 0 };
+func ok(label, cond) {
+  put(st, "checks", int(get(st, "checks", 0)) + 1);
+  if (cond) {
+    print("  ok   " + label);
+  } else {
+    print("  FAIL " + label);
+    put(st, "fails", int(get(st, "fails", 0)) + 1);
+  }
+}
+
+// 覆盖各类型的 deploy 段：infra-key 会被掩码，其余必须原样保留。
+let proj = {
+  id: "scrub-test",
+  name: "scrub-test",
+  deploy: {
+    method: "ssh",
+    ssh_host: "10.1.2.3",          // infra-key -> 应被掩码
+    ssh_user: "root",              // infra-key -> 应被掩码
+    ssh_transfer: true,            // bool  -> 必须保留 true
+    ssh_container_port: 8088,      // number-> 必须保留 8088
+    enabled: false,                // bool false -> 必须保留 false
+    ratio: 0,                      // number 0  -> 必须保留 0
+    tags: ["a", "b"],              // list  -> 必须保留两个元素
+    nested: { keep: true, port: 1234 }
+  }
+};
+
+print("== scrub_infra 类型保真（agent_operator 视角）==");
+let out = redact.scrub_infra(proj, "agent_operator");
+let d = get(out, "deploy", {});
+
+ok("infra ssh_host 被掩码", str(get(d, "ssh_host", "")) == "********");
+ok("infra ssh_user 被掩码", str(get(d, "ssh_user", "")) == "********");
+ok("bool true 保留 (ssh_transfer)", get(d, "ssh_transfer", null) == true);
+ok("bool false 保留 (enabled)", get(d, "enabled", null) == false);
+ok("number 保留 (ssh_container_port)", int(get(d, "ssh_container_port", 0)) == 8088);
+ok("number 0 保留 (ratio)", int(get(d, "ratio", -1)) == 0);
+let tags = get(d, "tags", []);
+ok("list 保留 2 元素 (tags)", len(tags) == 2);
+let nested = get(d, "nested", {});
+ok("嵌套 bool 保留 (nested.keep)", get(nested, "keep", null) == true);
+ok("嵌套 number 保留 (nested.port)", int(get(nested, "port", 0)) == 1234);
+
+// 裸 bool / number 的最小复现：直接洗标量，确认不被当成空 list。
+ok("裸 true 不被洗成 []", redact.scrub_infra(true, "agent_operator") == true);
+ok("裸 false 不被洗成 []", redact.scrub_infra(false, "agent_operator") == false);
+ok("裸 7 不被洗成 []", redact.scrub_infra(7, "agent_operator") == 7);
+
+// can_view_infra 角色直接返回原对象（不深拷贝、不改动）。
+let admin_out = redact.scrub_infra(proj, "human_admin");
+ok("human_admin 原样返回 (ssh_transfer 仍 true)", get(get(admin_out, "deploy", {}), "ssh_transfer", null) == true);
+
+print("");
+let nc = int(get(st, "checks", 0));
+let nf = int(get(st, "fails", 0));
+if (nf == 0) { print("scrub_test: " + str(nc) + " checks passed"); } else { print("scrub_test: " + str(nf) + " of " + str(nc) + " FAILED"); }

@@ -1,0 +1,13 @@
+// scripts/scrub_bool_probe.lume — 已废弃的临时探针，逻辑已转正。
+//
+//   正式回归测试：scripts/scrub_test.lume（已纳入 `make test`）
+//
+// 这份曾是排查「scrub_infra 是否把 bool/number 洗成 []」的一次性探针。实测结论：
+// 当前 lume 0.15.3 下 scrub_infra 类型保真完全正确（bool/number/list/嵌套均原样
+// 保留），redact.lume list_len() 的 x[0] 兜底已修掉历史缺陷。探针断言已并入
+// scripts/scrub_test.lume 并接进 Makefile 的 test 目标常驻防回归。
+//
+// 保留本文件只为不破坏对话引用；内容为空壳，请勿再在此新增断言——改
+// scripts/scrub_test.lume。会话结束时可安全删除本文件。
+
+print("(deprecated) 本探针已转正为 scripts/scrub_test.lume，请运行 `make test`。");
