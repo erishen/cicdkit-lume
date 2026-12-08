@@ -135,7 +135,10 @@ export func list_projects(q, limit, offset) {
 // 库里那份（含真值口令/私钥路径），只给服务端内部用。
 // 给运维脚本用的原始行（含 json 与时间列），业务代码请用 list_projects/get_project。
 export func project_rows() {
-  return sql_query(db(), "SELECT id, json, created_ts FROM projects ORDER BY id", []);
+  // 显式 LIMIT：lume 的 sql_query 有 200 行 row_cap 会静默截断，全表查询不加
+  // LIMIT 属隐患（projects 一旦超过 200 会被无声砍掉）。1000 远高于当前量级，
+  // 行为不变，只是把"无界"封成"有界"。
+  return sql_query(db(), "SELECT id, json, created_ts FROM projects ORDER BY id LIMIT 1000", []);
 }
 
 // 历史运行/部署里也存着当初执行过的命令行（含 `--build-arg LLM_API_KEY=...`），
@@ -351,8 +354,23 @@ export func run_keep() {
 export func archive_runs(keep) {
   let k = int(keep);
   if (k < 1) { k = 1; }
+  // 先用 COUNT 守卫：没超出 keep 时直接返回，避免每次建 run 都付一次
+  // 全表扫描（runs 表不允许建索引）的代价。这是「摘出关键路径」的一半。
+  let crows = sql_query(db(), "SELECT COUNT(*) AS n FROM runs", []);
+  let total = 0;
+  if (len(crows) > 0) { total = int(get(crows[0], "n", 0)); }
+  if (total <= k) { return 0; }
+  // 批次上限：单次搬移最多 batch 条，让这条同步路径的 IO 有上界，
+  // 不至于在某次建 run 时一次性搬几十上百条日志把 worker 占住。
+  // 多余的留到下一次建 run 再搬（增量收敛）。CICD_ARCHIVE_BATCH 覆盖。
+  let batch = 50;
+  let bv = env("CICD_ARCHIVE_BATCH");
+  if (bv != null) {
+    let bn = int(str(bv));
+    if (bn > 0) { batch = bn; }
+  }
   let rows = sql_query(db(),
-    "SELECT id, project_id, json FROM runs ORDER BY created_ts DESC, id DESC LIMIT -1 OFFSET " + str(k), []);
+    "SELECT id, project_id, json FROM runs ORDER BY created_ts DESC, id DESC LIMIT " + str(batch) + " OFFSET " + str(k), []);
   let n = 0;
   for (row in rows) {
     let rid = str(get(row, "id", ""));
@@ -400,8 +418,21 @@ export func archive_keep() {
 export func prune_archive(keep) {
   let k = int(keep);
   if (k < 1) { k = 1; }
+  // COUNT 守卫：归档没超出 keep 时直接返回，省掉一次 OFFSET 全表扫描。
+  let crows = sql_query(db(), "SELECT COUNT(*) AS n FROM runs_archive", []);
+  let total = 0;
+  if (len(crows) > 0) { total = int(get(crows[0], "n", 0)); }
+  if (total <= k) { return 0; }
+  // 批次上限：单次最多清 batch 条（CICD_PRUNE_BATCH 覆盖），让这条同步路径的
+  // 删行 + 清日志文件有上界；多余的留到下一轮增量收敛。
+  let batch = 50;
+  let bv = env("CICD_PRUNE_BATCH");
+  if (bv != null) {
+    let bn = int(str(bv));
+    if (bn > 0) { batch = bn; }
+  }
   let rows = sql_query(db(),
-    "SELECT id FROM runs_archive ORDER BY archived_ts ASC, id ASC LIMIT -1 OFFSET " + str(k), []);
+    "SELECT id FROM runs_archive ORDER BY archived_ts ASC, id ASC LIMIT " + str(batch) + " OFFSET " + str(k), []);
   let n = 0;
   for (row in rows) {
     let rid = str(get(row, "id", ""));
