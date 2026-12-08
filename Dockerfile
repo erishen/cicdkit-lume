@@ -7,13 +7,16 @@
 #            （静态文件 + SPA 回退 + 同源 JSON API），不需要 nginx / Node。
 #            执行面不在这个镜像里：docker/kubectl/ssh 由同网络的 runner 服务跑。
 #
-# lume 是静态链接的 C 单二进制。默认从已有的 lume 镜像里取（离线可用），
-# 想换成自编版本：--build-arg LUME_BIN_IMAGE=<含 /usr/local/bin/lume 的镜像>。
-# 注意 tag 不等于二进制版本：0.14.3 里实际是 lume 0.15.0（TLS 支持），
-# 0.14.2 里是 0.14.0（无 TLS）。以 docker exec <容器> lume --version 为准。
+# lume 是静态链接的 C 单二进制。以前这一步靠 FROM 一个私有 lume-bin 镜像
+# (lume-bin:0.14.3)，但那镜像是本地构建的、任何 registry 都拉不到，会让
+# make docker 在 FROM 阶段卡死。现在改成自包含：把 lume 二进制直接 vendor 进
+# 构建上下文 vendor/lume-bin/，构建不再依赖任何 registry / 私有镜像，离线可用。
+# 以 docker exec <容器> lume --version 为准（tag 从来不等于二进制版本）。
 
 ARG NODE_IMAGE=node:24-alpine
-ARG LUME_BIN_IMAGE=lume-bin:0.14.3
+# 构建/运行目标架构（跟随宿主，Apple Silicon = arm64）。切换产物架构时改这里，
+# 并在 vendor/lume-bin/ 放对应文件（lume-linux-arm64 / lume-linux-amd64）。
+ARG LUME_BIN_FILE=lume-linux-arm64
 ARG RUNTIME_IMAGE=alpine:3.20
 
 # ---------- 阶段 1：React 控制台 ----------
@@ -26,12 +29,25 @@ COPY src/web ./src/web
 COPY www/index.html www/app.css ./www/
 RUN npm run build
 
-# ---------- 阶段 1b：只借 lume 二进制 ----------
-FROM ${LUME_BIN_IMAGE} AS lume-bin
-
 # ---------- 阶段 2：运行时 ----------
 FROM ${RUNTIME_IMAGE} AS runtime
-COPY --from=lume-bin /usr/local/bin/lume /usr/local/bin/lume
+# ARG 需在本阶段重新声明，否则本 stage 的 RUN 引用不到（会展开成空 → 路径变目录）。
+ARG LUME_BIN_FILE=lume-linux-arm64
+# 自包含：lume 二进制从 build context 的 vendor/lume-bin/ 直接进镜像，不再 FROM
+# 私有 lume-bin 镜像（那镜像任何 registry 都拉不到，会让 make docker 卡在 FROM）。
+# 坑：这台 docker 的 COPY 到「文件目标路径」会把二进制塞进 subdir → exec denied
+# （且 ARG 未在 stage 内声明时源会退化成 vendor/lume-bin/ 整个目录）。故改用
+# bind mount + shell cp（文件→文件，不建目录），再补可执行位并 chown 到 10001。
+RUN --mount=type=bind,source=vendor/lume-bin,target=/mnt/lume-bin \
+    set -e; \
+    rm -rf /usr/local/bin/lume; \
+    SRC="/mnt/lume-bin/${LUME_BIN_FILE}"; \
+    [ -f "$SRC" ] || { echo "lume binary missing: $SRC" >&2; exit 1; }; \
+    cp "$SRC" /usr/local/bin/lume; \
+    chmod 0755 /usr/local/bin/lume; \
+    chown 10001:10001 /usr/local/bin/lume; \
+    [ -f /usr/local/bin/lume ] || { echo "lume not a regular file after install" >&2; exit 1; }; \
+    echo "lume installed: $(stat -c '%A %U:%G %s' /usr/local/bin/lume)"
 
 # 非 root 运行（uid 10001，与本家族其他 lume 服务一致）。
 # .data 需要可写：store.db（SQLite）与 logs/ 都在这里。
