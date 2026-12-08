@@ -16,11 +16,11 @@ services:
   cicdkit-lume:
     build:
       context: .
-      # lume 二进制来源。本机默认取 lume-bin:0.14.3（实际二进制 0.15.0；0.14.2 是
-      # 0.14.0，无 TLS）。动态路由全走 worker 池 + 池/队列指标 + 大静态文件在主循环
-      # 非阻塞流式，不占 worker。
+      # lume 二进制来源。自包含：从 vendor/lume-bin/<LUME_BIN_FILE> 直接 COPY，
+      # 不再 FROM 私有 lume-bin 镜像（那镜像任何 registry 都拉不到，会卡死 make docker）。
+      # 跟随宿主架构：Apple Silicon = arm64（lume-linux-arm64）。
       args:
-        LUME_BIN_IMAGE: ${LUME_BIN_IMAGE:-lume-bin:0.14.3}
+        LUME_BIN_FILE: ${LUME_BIN_FILE:-lume-linux-arm64}
     image: cicdkit-lume:dev
     container_name: cicdkit-lume
     ports:
