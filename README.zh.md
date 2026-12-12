@@ -183,7 +183,7 @@ job 时，控制面把该运行标成 `interrupted`，不会误判成 failed。
 | `POST /api/agent/query` | Agent/Text2SQL：自然语言 → 受限单表 SELECT，只查 `agent_projects` / `agent_runs` / `agent_deployments`，强制 `LIMIT ≤ 100`，不写库；返回 SQL、表格和一句 AI 结论摘要（需任意合法角色，每分钟最多 5 次） |
 | `GET /api/projects/:id/deploy-versions` | 发布版本列表（同目标去重、时间倒序），给回滚下拉用 |
 | `POST /api/projects/:id/rollback` | 回滚：不传 body = 上一版；带 `image_ref` = 回滚到指定历史版本（只认该项目发布过的镜像）；生产 SSH 目标同样必须带 `port`。受发布闸门保护，`trigger=rollback` |
-| `POST /api/projects/:id/deploy` | **发布**，受审批闸门保护；body 可带 `target` / `method` / `port`（生产 SSH 目标必须带 `port`） |
+| `POST /api/projects/:id/deploy` | **发布**，受审批闸门保护；body 可带 `target` / `method` / `port` / `image_ref`（生产 SSH 目标必须带 `port`）。`transfer=false` 表示镜像已在远端：跳过 `save`/`scp` 只重建容器（远端缺该镜像时脚本会拦下并保留旧容器）；不传则沿用配置的 `ssh_transfer` |
 | `GET /api/projects/:id/release-plan` | 整体发布计划：构建 + 本地 / 测试 / 生产槽位，未配置的环境保留 `missing` 并给出 warning |
 | `GET /api/projects/:id/releases` | 项目的整体发布历史（`?limit=`，默认 20） |
 | `POST /api/projects/:id/release` | 启动整体发布链路；body 可带 `auto`（默认 `true`）、`image_ref`（跳过构建）、`ports`、`confirm_prod`（首段即生产时必填） |

@@ -197,7 +197,7 @@ All same-origin; the browser needs no token:
 | `POST /api/agent/query` | Agent/Text2SQL: natural language → restricted single-table SELECT over `agent_projects` / `agent_runs` / `agent_deployments` only, `LIMIT ≤ 100` enforced, never writes; returns SQL, a table and a one-sentence AI summary (any valid role; max 5 per minute) |
 | `GET /api/projects/:id/deploy-versions` | release versions (deduplicated per target, newest first) for the rollback dropdown |
 | `POST /api/projects/:id/rollback` | rollback: no body = previous version; with `image_ref` = a specific historical version (only images this project released); production SSH targets still require `port`. Gated, `trigger=rollback` |
-| `POST /api/projects/:id/deploy` | **release**, behind the approval gate; body may carry `target` / `method` / `port` (production SSH targets must carry `port`) |
+| `POST /api/projects/:id/deploy` | **release**, behind the approval gate; body may carry `target` / `method` / `port` / `image_ref` (production SSH targets must carry `port`). `transfer=false` means the image is already on the host: skip `save`/`scp` and only recreate the container (the script refuses and keeps the old container when the image is missing); omit it to follow the configured `ssh_transfer` |
 | `GET /api/projects/:id/release-plan` | full release plan: build + local / test / prod slots, with `missing` and a warning for environments that are not configured |
 | `GET /api/projects/:id/releases` | release chains of a project (`?limit=`, default 20) |
 | `POST /api/projects/:id/release` | start a release chain; body may carry `auto` (default `true`), `image_ref` (skip the build), `ports`, `confirm_prod` (required when the first stage is production) |

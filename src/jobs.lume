@@ -123,7 +123,7 @@ export func start(project, kind, opts) {
     let spec = get(rd, "spec", {});
     let pp = validate.apply_target_port(spec, target, get(opts, "port", ""));
     if (not get(pp, "ok", false)) { return { ok: false, run_id: "", err: str(get(pp, "err", "发布端口校验失败")) }; }
-    let d = exec.deploy_steps(p, spec, image, {});
+    let d = exec.deploy_steps(p, spec, image, { transfer: get(opts, "transfer", "") });
     if (not get(d, "ok", false)) { return { ok: false, run_id: "", err: str(get(d, "err", "发布计划生成失败")) }; }
     let ds = get(d, "steps", []);
     let j = 0;

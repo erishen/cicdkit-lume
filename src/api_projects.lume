@@ -335,6 +335,7 @@ export func project_deploy(id, raw) {
     method: str(get(body, "method", "")),
     port: trim(str(get(body, "port", ""))),
     image_ref: str(get(body, "image_ref", "")),
+    transfer: trim(str(get(body, "transfer", ""))),
   };
   let r = jobs.start(p, "deploy", opts);
   if (not get(r, "ok", false)) { return { status: 400, body: { ok: false, error: str(get(r, "err", "")) } }; }
@@ -387,6 +388,7 @@ export func project_rollback(id, raw) {
     method: "",
     port: trim(str(get(body, "port", ""))),
     image_ref: str(get(prev, "image_ref", "")),
+    transfer: trim(str(get(body, "transfer", ""))),
   });
   if (not get(r, "ok", false)) { return { status: 400, body: { ok: false, error: str(get(r, "err", "")) } }; }
   return {
