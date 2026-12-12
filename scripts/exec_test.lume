@@ -313,6 +313,37 @@ eq("timeout 解析", exec.step_timeout({ timeout: "120s" }, 600), 130);
 eq("timeout 缺省", exec.step_timeout({}, 600), 600);
 eq("timeout 非法", exec.step_timeout({ timeout: "abc" }, 600), 600);
 
+// ---------- 构建前置步骤(pre_steps) ----------
+// 声明后必须排在 docker build 之前, 且 label/argv/timeout 原样保留:
+// 它是发布前门禁(make pre-publish)的强制点, 顺序错了就等于没门禁。
+let pre_proj = {
+  id: "pre",
+  build: {
+    context: "./", dockerfile: "Dockerfile", image_repo: "r/pre", tag_strategy: "timestamp",
+    pre_steps: [
+      { label: "pre-publish", argv: ["make", "-C", "/tmp/x", "pre-publish"], timeout_s: 180 },
+      { argv: ["true"] }
+    ]
+  },
+  deploy: { method: "local-k3s", namespace: "default", deployment: "demo", container: "demo" }
+};
+let bp = exec.build_steps(pre_proj, "t");
+eq("pre_steps ok", bp.ok, true);
+eq("pre_steps 步数(pre2+build1)", len(bp.steps), 3);
+eq("pre_steps[0] label", bp.steps[0].label, "pre-publish");
+eq("pre_steps[0] argv", join(bp.steps[0].argv, " "), "make -C /tmp/x pre-publish");
+eq("pre_steps[0] timeout", bp.steps[0].timeout_s, 180);
+eq("pre_steps[1] 无 label 回落序号", bp.steps[1].label, "pre_steps[1]");
+eq("pre_steps[1] 缺省 timeout", bp.steps[1].timeout_s, 300);
+eq("pre_steps 之后才是 build", bp.steps[2].label, "build");
+
+// 缺 argv 必须拒绝: 否则 runner 会起一个空命令的 step, 静默放行。
+let badpre = {
+  id: "badpre",
+  build: { context: "./", image_repo: "r/bad", pre_steps: [{ label: "x" }] }
+};
+eq("pre_steps 缺 argv 拒绝", exec.build_steps(badpre, "t").ok, false);
+
 let total = int(get(st, "checks", 0));
 let nfail = int(get(st, "fails", 0));
 if (nfail == 0) {

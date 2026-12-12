@@ -258,6 +258,11 @@ build (local Docker build/push, produces image_ref)
 - Build platforms: an explicit `build.platforms` wins; otherwise, as soon as the chain contains an
   SSH remote target, `linux/amd64` is the default. A top-level local-k3s deploy with remote SSH
   targets must not reuse the host's arm64 build.
+- Pre-build gates: `build.pre_steps` is a list of `{label, argv, timeout_s?, cwd?, env?}` commands
+  placed before the docker build step. A non-zero exit fails the whole job and the build never runs,
+  so a project can turn its own self-check into a hard gate (lume-blog uses `make pre-publish`:
+  privacy scan plus the llms.txt drift check). `argv` must be non-empty; `label` defaults to
+  `pre_steps[i]` and `timeout_s` to 300.
 - SSH image transport: with `ssh_transfer=true` the local tar uses a fixed path and is overwritten;
   the remote deletes it inside the same SSH script right after `docker load`, so the runner never
   needs `rm` allowed.
