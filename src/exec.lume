@@ -455,6 +455,11 @@ func ssh_run_script(p, spec, image, remote_tar, transfer) {
   let run_args = validate.env_or(get(spec, "ssh_run_args", ""), "CICD_SSH_RUN_ARGS");
   run_args = strip_publish(run_args);
 
+  // 镜像必须先就位，再动旧容器：先删后拉一旦镜像缺失，线上直接断（specpulse 踩过，
+  // ssh_transfer 为空时脚本既不 load 也不 pull，删完旧容器就只剩一个拉不动的 run）。
+  push(lines, "docker image inspect '" + image + "' >/dev/null 2>&1 || { echo '镜像未就位，保留现有容器: " +
+    image + "' >&2; exit 1; }");
+
   // 端口释放：Docker 容器总是先让位；测试环境 8080 还要清掉 k3s 上的旧 Service。
   if (validate.target_env(spec, "") == "test" and probe_port == "8080") {
     push(lines, test_slot_cleanup_script(probe_port));

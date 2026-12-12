@@ -171,6 +171,22 @@ let bb = exec.build_steps(empty_proj, "t");
 eq("缺 image_repo 拒绝", bb.ok, false);
 has("缺 image_repo 提示", bb.err, "image_repo");
 
+// ---------- ssh：镜像没就位不许动旧容器 ----------
+
+// ssh_transfer 为空时脚本既不 load 也不 pull，以前会先把旧容器删掉再 run，
+// 镜像不在远端就直接断服。第一行必须是镜像检查。
+let sshspec = {
+  method: "ssh", ssh_host: "10.0.0.9", ssh_user: "root",
+  ssh_container: "app", ssh_container_port: "8080", ssh_probe_port: "8080"
+};
+let ds = exec.deploy_steps({ id: "ssh1" }, sshspec, "registry/x:1", {});
+eq("ssh ok", ds.ok, true);
+let sargv = ds.steps[len(ds.steps) - 1].argv;
+eq("ssh 首行先验镜像", split(sargv[len(sargv) - 1], "\n")[0],
+   "docker image inspect 'registry/x:1' >/dev/null 2>&1 || { echo '镜像未就位，保留现有容器: registry/x:1' >&2; exit 1; }");
+has("ssh 仍会清旧容器", join(ds.steps[len(ds.steps) - 1].argv, " "), "docker rm -f 'app'");
+has("ssh 仍会 run", join(ds.steps[len(ds.steps) - 1].argv, " "), "docker run -d --name 'app'");
+
 // ---------- kubectl-set-image ----------
 
 let kb = exec.deploy_steps(p, p.deploy, b.image_ref, {});
