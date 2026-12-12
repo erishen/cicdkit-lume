@@ -464,8 +464,13 @@ func ssh_run_script(p, spec, image, remote_tar, transfer) {
 
   // 镜像必须先就位，再动旧容器：先删后拉一旦镜像缺失，线上直接断（specpulse 踩过，
   // ssh_transfer 为空时脚本既不 load 也不 pull，删完旧容器就只剩一个拉不动的 run）。
+  let hint = "";
+  // 只在「配置要传输、本次被显式关掉」时补一句：否则默认路径的提示保持原样。
+  if (not transfer and bool(get(spec, "ssh_transfer", false))) {
+    hint = "echo '本次未传输镜像(transfer=false)，远端缺少该镜像时请改用 transfer=true' >&2; ";
+  }
   push(lines, "docker image inspect '" + image + "' >/dev/null 2>&1 || { echo '镜像未就位，保留现有容器: " +
-    image + "' >&2; exit 1; }");
+    image + "' >&2; " + hint + "exit 1; }");
 
   // 端口释放：Docker 容器总是先让位；测试环境 8080 还要清掉 k3s 上的旧 Service。
   if (validate.target_env(spec, "") == "test" and probe_port == "8080") {
@@ -701,6 +706,11 @@ export func deploy_steps(p, spec, ref, opts) {
     if (len(user) == 0) { return { ok: false, steps: [], err: "ssh 部署缺少 deploy.ssh_user（或 CICD_SSH_USER）" }; }
 
     let transfer = bool(get(spec, "ssh_transfer", false));
+    // 调用方可显式覆盖：镜像已在远端时不必 save/scp（本地可能根本没有该镜像）。
+    // lume 的 bool("false") 是 true，所以必须按字面量比较，不能直接 bool()。
+    let tf = trim(str(get(opts, "transfer", "")));
+    if (tf == "false" or tf == "0" or tf == "no" or tf == "off") { transfer = false; }
+    if (tf == "true" or tf == "1" or tf == "yes" or tf == "on") { transfer = true; }
     let remote_tar = "";
     if (transfer) {
       // 无注册表中转：本地 save → scp → 远端 load → run。

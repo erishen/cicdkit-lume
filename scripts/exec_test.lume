@@ -323,6 +323,27 @@ has("远端 load", script2, "docker load -i '/tmp/cicd-ssh-tr1.tar'");
 has("远端 load 后清理 tar", script2, "&& rm -f '/tmp/cicd-ssh-tr1.tar'");
 no("transfer 不 pull", script2, "docker pull");
 
+// 调用方显式关闭传输：镜像已在远端，只需重建容器（本地可能根本没有该镜像）。
+let r5b = exec.deploy_steps({ id: "tr1" }, tr, "registry/x:1", { transfer: "false" });
+eq("transfer=false 只剩 deploy 一步", len(r5b.steps), 1);
+eq("transfer=false 标签", r5b.steps[0].label, "deploy");
+no("transfer=false 不 save", join(r5b.steps[0].argv, " "), "docker save");
+let script2b = r5b.steps[0].argv[len(r5b.steps[0].argv) - 1];
+no("transfer=false 不 load", script2b, "docker load");
+has("transfer=false 仍先验镜像", script2b, "docker image inspect");
+has("transfer=false 提示可改回", script2b, "transfer=true");
+
+// 反向覆盖：配置不传输，调用方要求传输。
+let tr_off = {
+  method: "ssh", ssh_host: "10.0.0.9", ssh_user: "deploy",
+  ssh_container: "web", ssh_probe_port: "18080", ssh_container_port: "8080"
+};
+eq("transfer=true 覆盖配置", len(exec.deploy_steps({ id: "tr1" }, tr_off, "registry/x:1", { transfer: "true" }).steps), 3);
+// 空值不改变配置：ssh_transfer=true 的项目默认仍走 save/scp。
+eq("transfer 空值保持配置", len(exec.deploy_steps({ id: "tr1" }, tr, "registry/x:1", { transfer: "" }).steps), 3);
+// 配置本来就不传输时，不追加那句提示（默认路径保持原样）。
+no("默认不传输时无提示", script2, "transfer=true");
+
 // 缺 host 必须报错
 eq("ssh 缺 host 拒绝", exec.deploy_steps({ id: "s" }, { method: "ssh", ssh_user: "u" }, "img:1", {}).ok, false);
 
