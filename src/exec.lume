@@ -71,7 +71,14 @@ func runner_json(method, path, body, secs) {
     let p = try(() => json(str(raw)));
     if (p.err == null) { data = p.ok; }
   }
-  return { ok: code >= 200 and code < 300, status: code, data: data, err: str(get(r, "err", "")) };
+  // HTTP 层能连上但被拒（401/403/500…）时 http_* 不给 err，上层就只剩一个空字符串，
+  // 「为什么失败」全丢了。这里补一句带状态码的原因，连不上仍由 http_* 的 err 负责。
+  let err = str(get(r, "err", ""));
+  let good = code >= 200 and code < 300;
+  if (not good and len(err) == 0) {
+    if (code <= 0) { err = "runner 不可达"; } else { err = "runner 拒绝请求（HTTP " + str(code) + "）"; }
+  }
+  return { ok: good, status: code, data: data, err: err };
 }
 
 // 日志按字节区间读：runner 只回本次窗口（默认 256 KiB），不再让控制面
