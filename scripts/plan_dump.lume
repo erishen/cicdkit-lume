@@ -14,19 +14,48 @@ store.init();
 // 脱敏: 部署 argv 里 `-e NAME=value` 形态的密钥(NAME 含 PIN/KEY/TOKEN/SECRET/
 // PASSWORD)只留键名、值打码。plan_dump 是对着真实项目跑的, 原样打印会把生产
 // 密钥留在终端、shell history 和聊天记录里。
-func is_secret_arg(a) {
-  let probes = ["_PIN=", "_KEY=", "APIKEY=", "_TOKEN=", "SECRET=", "PASSWORD=", "PASSWD="];
+// 注意 ssh 步骤的 argv 是整段多行脚本，所以必须按「值」打码而不是按整个元素打码：
+// 否则一条 `-e X_PIN=...` 会把整段命令吞成 `前缀=***`，干跑输出就失去复核价值。
+func is_delim(ch) {
+  if (ch == " " or ch == "\n" or ch == "\t" or ch == "\"" or ch == "'") { return true; }
+  if (ch == "\\" or ch == "&" or ch == ";" or ch == "|") { return true; }
+  return false;
+}
+
+func is_secret_key(k) {
+  let probes = ["_PIN", "_KEY", "APIKEY", "_TOKEN", "SECRET", "PASSWORD", "PASSWD"];
   let i = 0;
   while (i < len(probes)) {
-    if (contains(str(a), str(probes[i]))) { return true; }
+    if (contains(str(k), str(probes[i]))) { return true; }
     i = i + 1;
   }
   return false;
 }
 
 func redact_arg(a) {
-  if (not is_secret_arg(a)) { return a; }
-  return str(split(str(a), "=")[0]) + "=***";
+  let t = str(a);
+  let n = len(t);
+  let out = "";
+  let i = 0;
+  while (i < n) {
+    let ch = substr(t, i, 1);
+    if (ch != "=") {
+      out = out + ch;
+      i = i + 1;
+    } else {
+      // 往回扫到定界符，取出 `=` 前的键名
+      let k = i - 1;
+      while (k >= 0 and not is_delim(substr(t, k, 1))) { k = k - 1; }
+      let key = substr(t, k + 1, i - k - 1);
+      out = out + "=";
+      i = i + 1;
+      if (is_secret_key(key)) {
+        while (i < n and not is_delim(substr(t, i, 1))) { i = i + 1; }
+        out = out + "***";
+      }
+    }
+  }
+  return out;
 }
 
 func redact_argv(argv) {
