@@ -240,6 +240,32 @@ export func build_steps(p, tag) {
 
   let steps = login_steps(p);
 
+  // 构建前置步骤: 项目可在 build.pre_steps 里声明「构建前必须通过」的命令
+  // (如 lume-blog 的发布前门禁 make pre-publish: 隐私/单测/llms.txt 新鲜度
+  // 与线上一致性/线上巡检)。runner 里任一步非 0 即整次 job failed、后续
+  // docker build 不再执行, 所以这是真强制, 不是提示。
+  // 每条形状与 runner 的 Step 一致: { label, argv, timeout_s?, env?, cwd? }。
+  let pre = get(build, "pre_steps", null);
+  if (pre != null) {
+    let j = 0;
+    while (j < len(pre)) {
+      let s = pre[j];
+      let argv = get(s, "argv", null);
+      if (argv == null or len(argv) == 0) {
+        return { ok: false, steps: [], image_ref: "", err: "build.pre_steps[" + str(j) + "] 缺少非空 argv" };
+      }
+      let label = trim(str(get(s, "label", "")));
+      if (len(label) == 0) { label = "pre_steps[" + str(j) + "]"; }
+      let st = { label: label, argv: argv, timeout_s: int(get(s, "timeout_s", 300)) };
+      let se = get(s, "env", null);
+      if (se != null) { put(st, "env", se); }
+      let sc = trim(str(get(s, "cwd", "")));
+      if (len(sc) > 0) { put(st, "cwd", sc); }
+      push(steps, st);
+      j = j + 1;
+    }
+  }
+
   let platforms = get(build, "platforms", []);
   if (len(platforms) == 0) {
     platforms = remote_build_platforms(p);
