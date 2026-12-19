@@ -100,41 +100,12 @@ export func text() {
     i = i + 1;
   }
 
-  // 本进程 VM/GC 状态（vm_stats，需要带 vm_stats 的 lume；老二进制用 try 兜住，
-  // 缺内建时整段跳过而不是让 /metrics 500）。prefork 下每个 worker 有自己的堆，
-  // 所以这些是「本次抓取落到的那个 worker」的采样值，不是全进程合计：
-  // 看趋势够用（哪个 worker 的 RSS/pending 在涨一眼可见），要精确合计得按
-  // agenthttpd_workers_total 自己聚合。
-  let vmr = try(() => vm_stats());
-  if (vmr.err == null) {
-    let vs = vmr.ok;
-    // 所有 lume_* 序列都带 pid 标签: prefork 下每次抓取落到哪个 worker 是随机的,
-    // 没有标签的话 Prometheus 只能看到「一个随机 worker 的值」，既不能按进程看
-    // 趋势，也不能用 max by 找最胖的那个（原来的 lume_pid 只是独立序列，join 不
-    // 上其它指标）。标签一加，`max by (pid) (lume_rss_bytes)` 才有意义。
-    let pidtag = "{pid=\"" + str(int(get(vs, "pid", 0))) + "\"}";
-    b = b + "# HELP lume_rss_bytes Resident set size of the worker answering this scrape.\n";
-    b = b + "# TYPE lume_rss_bytes gauge\n";
-    b = b + "lume_rss_bytes" + pidtag + " " + str(int(get(vs, "rss_bytes", 0))) + "\n";
-    b = b + "# HELP lume_gc_pending_bytes Bytes allocated since the last collection.\n";
-    b = b + "# TYPE lume_gc_pending_bytes gauge\n";
-    b = b + "lume_gc_pending_bytes" + pidtag + " " + str(int(get(vs, "gc_pending_bytes", 0))) + "\n";
-    b = b + "# HELP lume_gc_threshold_bytes Current collection trigger (bytes).\n";
-    b = b + "# TYPE lume_gc_threshold_bytes gauge\n";
-    b = b + "lume_gc_threshold_bytes" + pidtag + " " + str(int(get(vs, "gc_threshold_bytes", 0))) + "\n";
-    b = b + "# HELP lume_gc_ceiling_bytes Upper bound of the trigger (LUME_GC_CEILING; 0 = none).\n";
-    b = b + "# TYPE lume_gc_ceiling_bytes gauge\n";
-    b = b + "lume_gc_ceiling_bytes" + pidtag + " " + str(int(get(vs, "gc_ceiling_bytes", 0))) + "\n";
-    b = b + "# HELP lume_gc_request_bytes Force-collect threshold at the request boundary (0 = off).\n";
-    b = b + "# TYPE lume_gc_request_bytes gauge\n";
-    b = b + "lume_gc_request_bytes" + pidtag + " " + str(int(get(vs, "gc_request_bytes", 0))) + "\n";
-    b = b + "# HELP lume_pid Worker process answering this scrape (prefork).\n";
-    b = b + "# TYPE lume_pid gauge\n";
-    b = b + "lume_pid" + pidtag + " " + str(int(get(vs, "pid", 0))) + "\n";
-    b = b + "# HELP lume_gc_collections_total Collections performed by this worker.\n";
-    b = b + "# TYPE lume_gc_collections_total counter\n";
-    b = b + "lume_gc_collections_total" + pidtag + " " + str(int(get(vs, "gc_collections", 0))) + "\n";
-  }
+  // 本进程 VM/GC 状态（lume_rss_bytes / lume_gc_* 系列）曾在这里输出，取自 lume
+  // 内建 vm_stats()。但 lume-core 至今没有实现该内建（git 历史与 SPEC 均无），而
+  // lume 的 `undefined variable` 是**解析期**错误 —— try() 兜不住，整个模块连
+  // --check 都过不去（gate 就是因此红的）。
+  // 等 lume-core 实现 vm_stats 后再恢复；期间要看 worker 内存，先用
+  // agenthttpd_workers_total 与外部 RSS 采集代替。
 
   b = b + histogram("cicdkit_build_seconds", "Duration of build stages in seconds.", store.stage_histogram("build", BUCKETS));
   b = b + histogram("cicdkit_deploy_seconds", "Duration of deploy stages in seconds.", store.stage_histogram("deploy", BUCKETS));
