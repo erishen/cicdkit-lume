@@ -656,6 +656,10 @@ make docker-down
   用 `max by (pid) (lume_rss_bytes)` 找最胖的 worker、用 `count by (pid)` 数活着的 worker，
   别指望 `lume_pid` 数值本身能 join 上别的指标（它只是「本次抓取来自谁」的标记）。
   `lume_gc_pending_bytes` 是请求中途采到的值，会看到固定步长（本服务约 283KB/请求），据此能反推单请求分配量。
+  一个必须知道的限制：**一条 TCP 连接固定由一个 worker 服务**，而 Prometheus 会复用连接，
+  所以它可能几分钟都只抓到同一个 pid（`count by (pid)` 只看到 1~2 条序列是正常的，不代表
+  其它 worker 没数据）。要逐个看就手动 `curl` 几次（每次新连接，pid 会轮转），或者等连接
+  因重启/超时断掉。整体内存仍以容器级指标为准，`lume_*` 是单进程的补充信号。
   老二进制没有 `vm_stats`，这段会被 `try()` 跳过而不会 500。
 - **`/metrics` 走 SQL 聚合，不做全表 JSON 解析**：状态计数是 `GROUP BY status`，probe 结果是
   `GROUP BY json_extract(json,'$.probe.status')`，阶段耗时是 `json_each(json,'$.stages')` +
