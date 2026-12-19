@@ -783,6 +783,21 @@ make docker-down
   20-25 MB and 8 workers measure ~95 MB per container. **Do the multiplication before raising the
   worker count**: budget ≈ workers x per-worker peak, not workers x 15 MB idle. Too small a pool lets
   two 150 s diagnosis requests block the API; on memory pressure lower it to 4 and accept queuing.
+- **GC now has two knobs** (set explicitly in `docker-compose.yml`: `LUME_GC_CEILING=8M`,
+  `LUME_GC_REQUEST_BYTES=2M`): the first caps the doubling GC threshold (lume defaults to 16 MB; this
+  service pins 8 MB because a worker's peak is 20 MB anyway, so letting the threshold climb to 16 MB
+  only delays the sweep); the second is the **per-request collection** trigger — when one request has
+  allocated more than that, the VM collects and trims at the request boundary instead of waiting for
+  the global threshold. Both are 0-to-disable (ceiling 0 means unbounded). Same measurements as above:
+  with the metrics fix plus these knobs the container fell from 95-106 MiB to ~60 MiB and grew only
+  1.7 MB across four minutes of Prometheus-only scrapes.
+- **`lume_*` metrics expose worker memory**: `/metrics/cicdkit` carries `lume_rss_bytes`,
+  `lume_gc_pending_bytes`, `lume_gc_threshold_bytes`, `lume_gc_ceiling_bytes`,
+  `lume_gc_request_bytes`, `lume_gc_collections_total` and `lume_pid`, read from lume's `vm_stats()`
+  builtin. They are **per-process samples from whichever worker served the scrape** — do not sum them
+  into "total memory"; group by `lume_pid` to watch one worker. `lume_gc_pending_bytes` is sampled
+  mid-request and walks in fixed steps (~283 KB per request here), which is how you back out the
+  per-request allocation. An older binary without `vm_stats` makes the block silent instead of 500.
 - **`/metrics` aggregates in SQL instead of parsing whole tables**: status counts are `GROUP BY status`,
   probe outcomes `GROUP BY json_extract(json,'$.probe.status')`, and stage durations use
   `json_each(json,'$.stages')` plus `SUM(CASE WHEN d <= le)` to compute every bucket in one pass

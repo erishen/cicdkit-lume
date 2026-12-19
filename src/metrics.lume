@@ -100,6 +100,37 @@ export func text() {
     i = i + 1;
   }
 
+  // 本进程 VM/GC 状态（vm_stats，需要带 vm_stats 的 lume；老二进制用 try 兜住，
+  // 缺内建时整段跳过而不是让 /metrics 500）。prefork 下每个 worker 有自己的堆，
+  // 所以这些是「本次抓取落到的那个 worker」的采样值，不是全进程合计：
+  // 看趋势够用（哪个 worker 的 RSS/pending 在涨一眼可见），要精确合计得按
+  // agenthttpd_workers_total 自己聚合。
+  let vmr = try(() => vm_stats());
+  if (vmr.err == null) {
+    let vs = vmr.ok;
+    b = b + "# HELP lume_rss_bytes Resident set size of the worker answering this scrape.\n";
+    b = b + "# TYPE lume_rss_bytes gauge\n";
+    b = b + "lume_rss_bytes " + str(int(get(vs, "rss_bytes", 0))) + "\n";
+    b = b + "# HELP lume_gc_pending_bytes Bytes allocated since the last collection.\n";
+    b = b + "# TYPE lume_gc_pending_bytes gauge\n";
+    b = b + "lume_gc_pending_bytes " + str(int(get(vs, "gc_pending_bytes", 0))) + "\n";
+    b = b + "# HELP lume_gc_threshold_bytes Current collection trigger (bytes).\n";
+    b = b + "# TYPE lume_gc_threshold_bytes gauge\n";
+    b = b + "lume_gc_threshold_bytes " + str(int(get(vs, "gc_threshold_bytes", 0))) + "\n";
+    b = b + "# HELP lume_gc_ceiling_bytes Upper bound of the trigger (LUME_GC_CEILING; 0 = none).\n";
+    b = b + "# TYPE lume_gc_ceiling_bytes gauge\n";
+    b = b + "lume_gc_ceiling_bytes " + str(int(get(vs, "gc_ceiling_bytes", 0))) + "\n";
+    b = b + "# HELP lume_gc_request_bytes Force-collect threshold at the request boundary (0 = off).\n";
+    b = b + "# TYPE lume_gc_request_bytes gauge\n";
+    b = b + "lume_gc_request_bytes " + str(int(get(vs, "gc_request_bytes", 0))) + "\n";
+    b = b + "# HELP lume_pid Worker process answering this scrape (prefork).\n";
+    b = b + "# TYPE lume_pid gauge\n";
+    b = b + "lume_pid " + str(int(get(vs, "pid", 0))) + "\n";
+    b = b + "# HELP lume_gc_collections_total Collections performed by this worker.\n";
+    b = b + "# TYPE lume_gc_collections_total counter\n";
+    b = b + "lume_gc_collections_total " + str(int(get(vs, "gc_collections", 0))) + "\n";
+  }
+
   b = b + histogram("cicdkit_build_seconds", "Duration of build stages in seconds.", store.stage_histogram("build", BUCKETS));
   b = b + histogram("cicdkit_deploy_seconds", "Duration of deploy stages in seconds.", store.stage_histogram("deploy", BUCKETS));
 
