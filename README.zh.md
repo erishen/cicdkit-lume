@@ -652,7 +652,9 @@ make docker-down
 - **`lume_*` 指标把 worker 内存暴露出来了**：`/metrics/cicdkit` 会带 `lume_rss_bytes`、
   `lume_gc_pending_bytes`、`lume_gc_threshold_bytes`、`lume_gc_ceiling_bytes`、`lume_gc_request_bytes`、
   `lume_gc_collections_total`、`lume_pid`，取自 lume 内建 `vm_stats()`。它们是**进程级随机采样**（prometheus
-  抓取落到哪个 worker 就是哪个），所以不要 sum 成"总内存"，用 `lume_pid` 分组看单个 worker 的趋势才对；
+  抓取落到哪个 worker 就是哪个），所以不要 sum 成"总内存"；每条序列都带 `pid` 标签，
+  用 `max by (pid) (lume_rss_bytes)` 找最胖的 worker、用 `count by (pid)` 数活着的 worker，
+  别指望 `lume_pid` 数值本身能 join 上别的指标（它只是「本次抓取来自谁」的标记）。
   `lume_gc_pending_bytes` 是请求中途采到的值，会看到固定步长（本服务约 283KB/请求），据此能反推单请求分配量。
   老二进制没有 `vm_stats`，这段会被 `try()` 跳过而不会 500。
 - **`/metrics` 走 SQL 聚合，不做全表 JSON 解析**：状态计数是 `GROUP BY status`，probe 结果是
