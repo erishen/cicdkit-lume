@@ -795,7 +795,9 @@ make docker-down
   `lume_gc_pending_bytes`, `lume_gc_threshold_bytes`, `lume_gc_ceiling_bytes`,
   `lume_gc_request_bytes`, `lume_gc_collections_total` and `lume_pid`, read from lume's `vm_stats()`
   builtin. They are **per-process samples from whichever worker served the scrape** — do not sum them
-  into "total memory"; group by `lume_pid` to watch one worker. `lume_gc_pending_bytes` is sampled
+  into "total memory"; every series carries a `pid` label, so `max by (pid) (lume_rss_bytes)` finds the
+  fattest worker and `count by (pid)` counts the live ones. Do not try to join on the `lume_pid` value
+  itself: it only marks which process answered. `lume_gc_pending_bytes` is sampled
   mid-request and walks in fixed steps (~283 KB per request here), which is how you back out the
   per-request allocation. An older binary without `vm_stats` makes the block silent instead of 500.
 - **`/metrics` aggregates in SQL instead of parsing whole tables**: status counts are `GROUP BY status`,

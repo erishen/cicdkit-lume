@@ -38,6 +38,24 @@ func put_deploy(id, json) {
 
 func metric(body, line) { return contains(body, line + "\n"); }
 
+// lume_* 序列带 pid 标签（`lume_rss_bytes{pid="9"} 18309120`），worker pid 在测试
+// 里不可预知，所以按「名字前缀 + 行尾的值」比对，而不是拼完整一行。
+func pid_metric(body, name, want) {
+  let lines = split(body, "\n");
+  let suffix = " " + str(want);
+  let i = 0;
+  while (i < len(lines)) {
+    let line = get(lines, i, "");
+    if (len(line) > len(name) + len(suffix)
+        && substr(line, 0, len(name)) == name
+        && substr(line, len(line) - len(suffix), len(suffix)) == suffix) {
+      return true;
+    }
+    i = i + 1;
+  }
+  return false;
+}
+
 print("metrics: fixture");
 store.init();
 
@@ -108,10 +126,13 @@ ok("build 直方图 count=2", metric(body, "cicdkit_build_seconds_count 2"));
 ok("deploy 直方图 le=30 累计=1", metric(body, "cicdkit_deploy_seconds_bucket{le=\"30\"} 1"));
 ok("deploy 直方图 sum=20", metric(body, "cicdkit_deploy_seconds_sum 20"));
 ok("deploy 直方图 count=1", metric(body, "cicdkit_deploy_seconds_count 1"));
-ok("lume 运行状态：rss 有值", contains(body, "lume_rss_bytes "));
-ok("lume 运行状态：threshold 默认 2MB", metric(body, "lume_gc_threshold_bytes 2097152"));
-ok("lume 运行状态：ceiling 默认 16MB", metric(body, "lume_gc_ceiling_bytes 16777216"));
-ok("lume 运行状态：collections 有值", contains(body, "lume_gc_collections_total "));
+// 抓取必然落在一个具体 worker 上，所以这 4 条既是「有值」也是「带了 pid 标签」：
+// 没有标签 Prometheus 就无法按进程聚合（正是加标签的原因）。
+ok("lume 运行状态：rss 有值且带 pid 标签", contains(body, "lume_rss_bytes{pid=\""));
+ok("lume 运行状态：threshold 默认 2MB", pid_metric(body, "lume_gc_threshold_bytes", 2097152));
+ok("lume 运行状态：ceiling 默认 16MB", pid_metric(body, "lume_gc_ceiling_bytes", 16777216));
+ok("lume 运行状态：request 边界阈值默认 2MB", pid_metric(body, "lume_gc_request_bytes", 2097152));
+ok("lume 运行状态：collections 有值且带 pid 标签", contains(body, "lume_gc_collections_total{pid=\""));
 ok("不泄露项目名", not contains(body, "demo"));
 
 print("");
