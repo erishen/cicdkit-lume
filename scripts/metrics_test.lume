@@ -1,0 +1,116 @@
+// scripts/metrics_test.lume — /metrics 口径自测（不启服务器，直接跑 DSL）
+//
+//   LUME_DATA=/tmp/lume_test_metrics ./vendor/lume/bin/lume scripts/metrics_test.lume
+//
+// 背景：/metrics/cicdkit 原来是「runs/deployments 全表分页取回 + 逐条 parse_json」
+// 再在脚本里累加，一次抓取要 materialize 2.4MB JSON（2026-12-19 实测）。改成
+// SQL 聚合后必须证明口径没变，所以这里用一份手工数据把每个数字钉死：
+//   - 状态计数、active/queued、归档数
+//   - probe 结果（缺省 → skip，未知值 → 不计入但计入 deploys_total）
+//   - build/deploy 耗时直方图（累计桶、+Inf、sum、count）
+//   - json 坏行整体忽略（与旧实现 parse 失败即跳过一致）
+
+import "../src/store.lume" as store;
+import "../src/metrics.lume" as metrics;
+
+let st = { fails: 0, checks: 0 };
+func ok(label, cond) {
+  put(st, "checks", int(get(st, "checks", 0)) + 1);
+  if (cond) {
+    print("  ok  " + label);
+  } else {
+    print("  FAIL " + label);
+    put(st, "fails", int(get(st, "fails", 0)) + 1);
+  }
+}
+
+func put_run(id, status, json) {
+  sql_write(store.db(),
+    "INSERT INTO runs (id, project_id, project_name, trigger, status, image_ref, job_id, exit_code, created_ts, started_ts, ended_ts, json) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+    [id, "proj-m", "demo", "manual", status, "img:1", "job-" + id, 0, 1000, 1000, 1100, json]);
+}
+
+func put_deploy(id, json) {
+  sql_write(store.db(),
+    "INSERT INTO deployments (id, project_id, project_name, method, status, image_ref, created_ts, json) VALUES (?,?,?,?,?,?,?,?)",
+    [id, "proj-m", "demo", "ssh", "success", "img:1", 1000, json]);
+}
+
+func metric(body, line) { return contains(body, line + "\n"); }
+
+print("metrics: fixture");
+store.init();
+
+// run-1: success，build 5s、deploy 20s（两个时间戳都在）
+put_run("run-1", "success",
+  "{\"id\":\"run-1\",\"status\":\"success\",\"stages\":[{\"name\":\"build\",\"started_ts\":100,\"ended_ts\":105},{\"name\":\"deploy\",\"started_ts\":110,\"ended_ts\":130}]}");
+// run-2: failed，build 的 started_ts 为 0（未真正执行）→ 不计入直方图
+put_run("run-2", "failed",
+  "{\"id\":\"run-2\",\"status\":\"failed\",\"stages\":[{\"name\":\"build\",\"started_ts\":0,\"ended_ts\":0}]}");
+// run-3: running，无 stage
+put_run("run-3", "running", "{\"id\":\"run-3\",\"status\":\"running\",\"stages\":[]}");
+// run-4: json 坏行 → 必须整体忽略（旧实现 parse 失败跳过）
+put_run("run-4", "success", "not-a-json");
+// run-5: build 61s（落在 120 桶），deploy 的 ended < started（异常数据）→ 不计入
+put_run("run-5", "interrupted",
+  "{\"id\":\"run-5\",\"status\":\"interrupted\",\"stages\":[{\"name\":\"build\",\"started_ts\":200,\"ended_ts\":261},{\"name\":\"deploy\",\"started_ts\":300,\"ended_ts\":280}]}");
+
+// d1: probe ok；d2: 无 probe 键 → skip；d3: 未知取值（不进标签，但计入 deploys_total）
+put_deploy("dep-1", "{\"id\":\"dep-1\",\"probe\":{\"status\":\"ok\"}}");
+put_deploy("dep-2", "{\"id\":\"dep-2\",\"probe\":{}}");
+put_deploy("dep-3", "{\"id\":\"dep-3\",\"probe\":{\"status\":\"weird\"}}");
+put_deploy("dep-4", "broken-json");
+
+print("metrics: aggregate primitives");
+let sc = store.run_status_counts();
+ok("status 计数 success=1（坏行不计）", int(get(sc, "success", -1)) == 1);
+ok("status 计数 failed=1", int(get(sc, "failed", -1)) == 1);
+ok("status 计数 running=1", int(get(sc, "running", -1)) == 1);
+ok("status 计数 interrupted=1", int(get(sc, "interrupted", -1)) == 1);
+ok("status 计数 queued 缺省=0", int(get(sc, "queued", 0)) == 0);
+ok("deployment_count=3（坏行不计）", store.deployment_count() == 3);
+let pc = store.probe_status_counts();
+ok("probe ok=1", int(get(pc, "ok", -1)) == 1);
+ok("probe skip=1（缺省归 skip）", int(get(pc, "skip", -1)) == 1);
+ok("probe 未知值保留但由白名单过滤", int(get(pc, "weird", 0)) == 1);
+
+let hb = store.stage_histogram("build", [10, 30, 60, 120, 300, 600, 1800, 3600]);
+ok("build 样本数=2", int(get(hb, "n", 0)) == 2);
+ok("build 总时长=66", int(get(hb, "total", 0)) == 66);
+// counts 是 Prometheus 语义的累计计数：5s 样本在 le=10 起就计入，
+// 61s 样本从 le=120 起计入。
+ok("build 桶 <=10 累计=1", int(get(get(hb, "counts", []), 0, -1)) == 1);
+ok("build 桶 <=30/60 累计=1", int(get(get(hb, "counts", []), 1, -1)) == 1 and int(get(get(hb, "counts", []), 2, -1)) == 1);
+ok("build 桶 <=120 累计=2", int(get(get(hb, "counts", []), 3, -1)) == 2);
+let hd = store.stage_histogram("deploy", [10, 30, 60, 120, 300, 600, 1800, 3600]);
+ok("deploy 样本数=1（倒序时间戳被丢弃）", int(get(hd, "n", 0)) == 1);
+ok("deploy 桶 <=10 累计=0 / <=30 累计=1", int(get(get(hd, "counts", []), 0, 0)) == 0 and int(get(get(hd, "counts", []), 1, -1)) == 1);
+
+print("metrics: text()");
+let body = str(get(metrics.text(), "body", ""));
+ok("active_runs=1（running）", metric(body, "cicdkit_active_runs 1"));
+ok("queued_runs=0", metric(body, "cicdkit_queued_runs 0"));
+ok("max_concurrent=4（默认）", metric(body, "cicdkit_max_concurrent 4"));
+ok("archive_runs=0", metric(body, "cicdkit_archive_runs 0"));
+ok("runs_total success=1", metric(body, "cicdkit_runs_total{status=\"success\"} 1"));
+ok("runs_total queued=0", metric(body, "cicdkit_runs_total{status=\"queued\"} 0"));
+ok("deploys_total=3", metric(body, "cicdkit_deploys_total 3"));
+ok("probe ok=1", metric(body, "cicdkit_probe_total{result=\"ok\"} 1"));
+ok("probe fail=0", metric(body, "cicdkit_probe_total{result=\"fail\"} 0"));
+ok("probe err=0", metric(body, "cicdkit_probe_total{result=\"err\"} 0"));
+ok("probe skip=1", metric(body, "cicdkit_probe_total{result=\"skip\"} 1"));
+ok("build 直方图 le=10 累计=1", metric(body, "cicdkit_build_seconds_bucket{le=\"10\"} 1"));
+ok("build 直方图 le=30 累计=1", metric(body, "cicdkit_build_seconds_bucket{le=\"30\"} 1"));
+ok("build 直方图 le=120 累计=2", metric(body, "cicdkit_build_seconds_bucket{le=\"120\"} 2"));
+ok("build 直方图 +Inf=2", metric(body, "cicdkit_build_seconds_bucket{le=\"+Inf\"} 2"));
+ok("build 直方图 sum=66", metric(body, "cicdkit_build_seconds_sum 66"));
+ok("build 直方图 count=2", metric(body, "cicdkit_build_seconds_count 2"));
+ok("deploy 直方图 le=30 累计=1", metric(body, "cicdkit_deploy_seconds_bucket{le=\"30\"} 1"));
+ok("deploy 直方图 sum=20", metric(body, "cicdkit_deploy_seconds_sum 20"));
+ok("deploy 直方图 count=1", metric(body, "cicdkit_deploy_seconds_count 1"));
+ok("不泄露项目名", not contains(body, "demo"));
+
+print("");
+let nc = int(get(st, "checks", 0));
+let nf = int(get(st, "fails", 0));
+if (nf == 0) { print("metrics_test: " + str(nc) + " checks passed"); } else { print("metrics_test: " + str(nf) + " of " + str(nc) + " FAILED"); }

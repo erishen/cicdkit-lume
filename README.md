@@ -774,8 +774,21 @@ make docker-down
   to 0 to disable even with Basic Auth off; behind a reverse proxy always configure trusted proxies,
   otherwise every client shares the proxy's bucket.
 - **The slow-path worker pool is tunable via `LUME_WORKERS`** (default 8): each worker is a forked
-  process costing roughly 15 MB resident. Too small a pool lets two 150 s diagnosis requests block the
-  API; on memory pressure lower it to 4 and accept queuing of concurrent slow requests.
+  process costing roughly 15-18 MB resident when idle, but **its peak is not constant** — every worker
+  has its own GC heap (collection threshold counted in 16 MB of allocations), so the peak scales with
+  the data one request handles. Measured lesson: the old `/metrics/cicdkit` pulled the whole `runs` and
+  `deployments` tables and JSON-parsed them on every scrape (2.4 MB per call); a single worker peaked
+  around 100 MB, and 24 workers blew through the 2 GB limit (1.4-1.58 GB, monotonic growth, only reset
+  by recreating the container). Metrics now aggregate in SQL (next bullet), so a worker sits at
+  20-25 MB and 8 workers measure ~95 MB per container. **Do the multiplication before raising the
+  worker count**: budget ≈ workers x per-worker peak, not workers x 15 MB idle. Too small a pool lets
+  two 150 s diagnosis requests block the API; on memory pressure lower it to 4 and accept queuing.
+- **`/metrics` aggregates in SQL instead of parsing whole tables**: status counts are `GROUP BY status`,
+  probe outcomes `GROUP BY json_extract(json,'$.probe.status')`, and stage durations use
+  `json_each(json,'$.stages')` plus `SUM(CASE WHEN d <= le)` to compute every bucket in one pass
+  (already cumulative, the caller must not accumulate again). `scripts/metrics_test.lume` pins every
+  number down with 37 assertions and runs as part of `make test`; output was byte-identical to the old
+  implementation on the live database.
 - **SQLite cannot create indexes**: the DDL guard only allows `CREATE TABLE`, `CREATE INDEX` is
   rejected. At a couple hundred records it does not matter; once records grow a hundredfold, list
   queries slow down and the storage layer has to change rather than being pushed harder.

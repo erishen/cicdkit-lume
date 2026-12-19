@@ -636,8 +636,17 @@ make docker-down
 - **按 IP 限流默认开**（`RATE_LIMIT_RPS=20`）：令牌桶在 POSIX 共享内存里，按对端 IP 计（配了
   `RATE_LIMIT_TRUSTED_PROXIES` 才信 `X-Forwarded-For`）。关了 Basic Auth 仍可设 0 关闭；
   反向代理后一定要配 trusted proxies，否则所有客户端会共用代理那一个桶。
-- **慢路径 worker 池可用 `LUME_WORKERS` 调**（默认 8）：每个 worker 是一个 fork 进程，常驻约 15MB。
+- **慢路径 worker 池可用 `LUME_WORKERS` 调**（默认 8）：每个 worker 是一个 fork 进程，空载常驻约 15~18MB，
+  但**峰值不是常数**——每个 worker 有自己的 GC 堆（回收阈值按 16MB 已分配字节计），单请求要处理的数据越大，
+  峰值越高。实测教训：旧版 `/metrics/cicdkit` 每次抓取都把 `runs`/`deployments` 全表取回再 JSON 解析
+  （2.4MB/次），单 worker 峰值约 100MB，24 个 worker 直接把容器 2g 上限顶穿（1.4~1.58GB，只涨不落，
+  只能靠重建容器清空）。现在指标改为 SQL 聚合（见下一条），单 worker 约 20~25MB，8 个 worker 容器实测约 95MB。
+  所以**要提 worker 数先算这笔乘数**：预算 ≈ workers × 单 worker 峰值，别只按空载 15MB 算。
   池太小会让两个 150s 的诊断请求堵死 API；内存紧张时下调到 4，代价是并发慢请求的排队。
+- **`/metrics` 走 SQL 聚合，不做全表 JSON 解析**：状态计数是 `GROUP BY status`，probe 结果是
+  `GROUP BY json_extract(json,'$.probe.status')`，阶段耗时是 `json_each(json,'$.stages')` +
+  `SUM(CASE WHEN d <= le)` 一次算完所有桶（累计口径，调用方不再累加）。`scripts/metrics_test.lume`
+  用一份手工数据把每个数字钉死（37 条断言），`make test` 会跑；改动前后在真实库上输出逐字节一致。
 - **SQLite 不能建索引**：DDL 护栏只允许 `CREATE TABLE`，`CREATE INDEX` 被拒。当前 200 来条记录无所谓，
   记录量上百倍增长后列表查询会变慢，到那时得换存储层而不是硬扛。
 - **runner 的任务表只在内存里**：重启即丢，控制面会把还在跑的运行标成 `interrupted`（不会再标成 running 干等）。
