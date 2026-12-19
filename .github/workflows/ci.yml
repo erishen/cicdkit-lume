@@ -36,7 +36,7 @@ jobs:
       - name: Install console deps
         run: npm ci --no-audit --no-fund
 
-      # 干净 checkout 没有兄弟目录，vendor 会走 release：v0.15.3 + lume-core v0.15.1
+      # 干净 checkout 没有兄弟目录，vendor 会走 release：v0.16.7 + lume-core v0.17.0
       - name: Syntax check (all .lume modules)
         run: make check
 
