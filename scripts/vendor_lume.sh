@@ -26,10 +26,11 @@ CHECK_ONLY=0
 [ "${1:-}" = "--check" ] && CHECK_ONLY=1
 
 # release 兜底用的已发布版本（本地兄弟 checkout 优先，版本以 .vendor-stamp 为准）
-# 与本地实际使用的版本对齐（lume 0.15.3 + lume-core v0.15.1）：干净 checkout
-# 走 release 时会拿到这两个，`make check` 才不会因为库版本落后而挂。
-LUME_VERSION="${LUME_VERSION:-v0.15.3}"
-LUME_CORE_TAG="${LUME_CORE_TAG:-v0.15.1}"
+# 与本地实际使用的版本对齐（lume 0.16.7 + lume-core v0.17.0）：干净 checkout
+# 走 release 时会拿到这两个，`make check` 才不会因为库版本落后而挂。0.16.7 是
+# 第一个带 vm_stats() 的 host 版本，metrics.lume 的 lume_* 段依赖它。
+LUME_VERSION="${LUME_VERSION:-v0.16.7}"
+LUME_CORE_TAG="${LUME_CORE_TAG:-v0.17.0}"
 LUME_REPO="${LUME_REPO:-erishen/lume}"
 LUME_CORE_REPO="${LUME_CORE_REPO:-erishen/lume-core}"
 

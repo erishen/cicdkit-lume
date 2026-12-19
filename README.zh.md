@@ -655,12 +655,18 @@ make docker-down
   要按 16 个 worker 估，不是 8。同一段 compose 里显式给了 `WORKER_MAX_REQUESTS=2000`：每个 worker 服务满
   2000 个请求就退出，由 master 换一个全新 COW 子进程接管——池里的 worker 是长活的，进程不退出，堆就只能
   靠 GC 压；换代让内核回收整块内存，代价只有一次 fork。
-- **worker 内存指标暂缺**：`/metrics/cicdkit` 原计划带 `lume_rss_bytes` / `lume_gc_pending_bytes` /
-  `lume_gc_threshold_bytes` / `lume_gc_ceiling_bytes` / `lume_gc_request_bytes` /
-  `lume_gc_collections_total` / `lume_pid`，取自 lume 内建 `vm_stats()`。但 **lume-core 至今没有这个内建**
-  （git 历史与 SPEC 均无），而 lume 的 `undefined variable` 是**解析期**错误、`try()` 兜不住 ——
-  引用了它连 `--check` 都过不去。已从 `src/metrics.lume` 摘除，等 lume-core 实现后恢复。
-  期间要看 worker 内存请用 `agenthttpd_workers_total` 与容器级指标。
+- **`lume_*` 指标把 worker 内存暴露出来了**：`/metrics/cicdkit` 会带 `lume_rss_bytes`、
+  `lume_gc_pending_bytes`、`lume_gc_threshold_bytes`、`lume_gc_ceiling_bytes`、`lume_gc_request_bytes`、
+  `lume_gc_collections_total`、`lume_pid`，取自 lume 内建 `vm_stats()`。它们是**进程级随机采样**（prometheus
+  抓取落到哪个 worker 就是哪个），所以不要 sum 成"总内存"；每条序列都带 `pid` 标签，
+  用 `max by (pid) (lume_rss_bytes)` 找最胖的 worker、用 `count by (pid)` 数活着的 worker，
+  别指望 `lume_pid` 数值本身能 join 上别的指标（它只是「本次抓取来自谁」的标记）。
+  `lume_gc_pending_bytes` 是请求中途采到的值，会看到固定步长（本服务约 283KB/请求），据此能反推单请求分配量。
+  一个必须知道的限制：**一条 TCP 连接固定由一个 worker 服务**，而 Prometheus 会复用连接，
+  所以它可能几分钟都只抓到同一个 pid（`count by (pid)` 只看到 1~2 条序列是正常的，不代表
+  其它 worker 没数据）。要逐个看就手动 `curl` 几次（每次新连接，pid 会轮转），或者等连接
+  因重启/超时断掉。整体内存仍以容器级指标为准，`lume_*` 是单进程的补充信号。
+  老二进制没有 `vm_stats`，这段会被 `try()` 跳过而不会 500。
 - **`/metrics` 走 SQL 聚合，不做全表 JSON 解析**：状态计数是 `GROUP BY status`，probe 结果是
   `GROUP BY json_extract(json,'$.probe.status')`，阶段耗时是 `json_each(json,'$.stages')` +
   `SUM(CASE WHEN d <= le)` 一次算完所有桶（累计口径，调用方不再累加）。`scripts/metrics_test.lume`
