@@ -797,7 +797,11 @@ make docker-down
   builtin. They are **per-process samples from whichever worker served the scrape** — do not sum them
   into "total memory"; every series carries a `pid` label, so `max by (pid) (lume_rss_bytes)` finds the
   fattest worker and `count by (pid)` counts the live ones. Do not try to join on the `lume_pid` value
-  itself: it only marks which process answered. `lume_gc_pending_bytes` is sampled
+  itself: it only marks which process answered. Note the limit that follows from prefork: **one TCP
+  connection is served by one worker for its whole life**, and Prometheus reuses connections, so a
+  scrape target can report the same pid for minutes (`count by (pid)` showing 1-2 series is normal,
+  not "the other workers are silent"). curl the endpoint by hand to rotate pids (each new connection
+  lands on another worker). `lume_gc_pending_bytes` is sampled
   mid-request and walks in fixed steps (~283 KB per request here), which is how you back out the
   per-request allocation. An older binary without `vm_stats` makes the block silent instead of 500.
 - **`/metrics` aggregates in SQL instead of parsing whole tables**: status counts are `GROUP BY status`,
