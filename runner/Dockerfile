@@ -27,7 +27,9 @@ RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags '-s -w' -o /out/runner 
 FROM ${RUNTIME_IMAGE}
 # docker-cli: 构建/推送；kubectl/helm: k8s 部署；openssh-client: ssh/scp 部署；
 # git: 少数构建脚本会用；ca-certificates: 私有仓库 HTTPS。
-RUN apk add --no-cache docker-cli docker-cli-buildx kubectl helm openssh-client git ca-certificates \
+# make/python3: 项目用 build.pre_steps 把自检做成硬门禁（lume-blog 的
+# `make pre-publish`：隐私扫描 + llms.txt 漂移 + 线上巡检），这些脚本全是 Python。
+RUN apk add --no-cache docker-cli docker-cli-buildx kubectl helm openssh-client git ca-certificates make python3 \
  && mkdir -p /logs
 
 COPY --from=build /out/runner /usr/local/bin/cicd-runner

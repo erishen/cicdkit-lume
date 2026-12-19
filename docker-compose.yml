@@ -135,7 +135,7 @@ services:
       RUNNER_AUTH: ${RUNNER_AUTH:?先设置 RUNNER_AUTH（make docker 会自动生成）}
       # 不再默认放行 sudo：runner 本身是 root，sudo 没有语义，只是多一条
       # 可被白名单放行的命令。
-      RUNNER_ALLOW: ${RUNNER_ALLOW:-docker,kubectl,helm,ssh,scp,git}
+      RUNNER_ALLOW: ${RUNNER_ALLOW:-docker,kubectl,helm,ssh,scp,git,make,python3}
       RUNNER_MAX_JOBS: ${RUNNER_MAX_JOBS:-4}
     volumes:
       # 与控制面共享日志目录（字节偏移增量读的前提）。
