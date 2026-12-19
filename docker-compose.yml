@@ -74,6 +74,14 @@ services:
       # 慢路径 worker 池（每个是 fork 进程，常驻 ~15MB）。默认 8，池太小会让
       # 两个 150s 的诊断请求堵死 API；本机内存紧张时可下调到 4。
       LUME_WORKERS: ${LUME_WORKERS:-8}
+      # GC 调参（每个 worker 有独立堆, 见 README「慢路径 worker 池」）:
+      #   LUME_GC_CEILING        threshold 翻倍的上限; 8 个 worker × 8M 待回收 + 活堆
+      #                          仍在百 MB 量级, 不设这个上限会按 16M/worker 翻倍
+      #   LUME_GC_REQUEST_BYTES  单请求攒下超过这么多字节, 请求结束立刻回收 + trim;
+      #                          把「一个重 handler 的峰值」和「积到上限才收」解耦
+      # 两者都支持 K/M/G 后缀, 0 = 关闭(回到旧行为)。
+      LUME_GC_CEILING: ${LUME_GC_CEILING:-8M}
+      LUME_GC_REQUEST_BYTES: ${LUME_GC_REQUEST_BYTES:-2M}
     volumes:
       # 可写：SQLite（store.db）+ secrets/ + 运行日志（runner 追加写、这里读）。
       - ./.data:/app/.data
@@ -95,6 +103,12 @@ services:
       runner:
         condition: service_healthy
     restart: unless-stopped
+    # 内存上限: fork-per-worker 模型, 每个 worker 有独立 GC 堆, 峰值随单请求数据量走。
+    # 根因(2026-12-19 已修): /metrics/cicdkit 每次抓取整体解析 2.4MB JSON, 单 worker
+    # 峰值 ~100MB, 24 个 worker 顶穿 2g(实测 1.4~1.58GB, 只涨不落)。现在指标走 SQL
+    # 聚合 + LUME_WORKERS=8, 容器实测 ~95MB。这条上限保留作兜底: 再出现同类写法时
+    # 越界由 restart: unless-stopped 自愈(SQLite 在卷里, 状态不丢), 而不是挤死同机容器。
+    mem_limit: 2g
     # 并行期同时挂在 tsm-hub Prometheus 的共享网络上，Prometheus 才能按
     # 容器 DNS 名 cicdkit-lume:18107 抓 /metrics/cicdkit（不走宿主端口）。
     networks:

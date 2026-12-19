@@ -108,6 +108,10 @@ ok("build 直方图 count=2", metric(body, "cicdkit_build_seconds_count 2"));
 ok("deploy 直方图 le=30 累计=1", metric(body, "cicdkit_deploy_seconds_bucket{le=\"30\"} 1"));
 ok("deploy 直方图 sum=20", metric(body, "cicdkit_deploy_seconds_sum 20"));
 ok("deploy 直方图 count=1", metric(body, "cicdkit_deploy_seconds_count 1"));
+ok("lume 运行状态：rss 有值", contains(body, "lume_rss_bytes "));
+ok("lume 运行状态：threshold 默认 2MB", metric(body, "lume_gc_threshold_bytes 2097152"));
+ok("lume 运行状态：ceiling 默认 16MB", metric(body, "lume_gc_ceiling_bytes 16777216"));
+ok("lume 运行状态：collections 有值", contains(body, "lume_gc_collections_total "));
 ok("不泄露项目名", not contains(body, "demo"));
 
 print("");

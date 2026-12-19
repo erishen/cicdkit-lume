@@ -643,6 +643,18 @@ make docker-down
   只能靠重建容器清空）。现在指标改为 SQL 聚合（见下一条），单 worker 约 20~25MB，8 个 worker 容器实测约 95MB。
   所以**要提 worker 数先算这笔乘数**：预算 ≈ workers × 单 worker 峰值，别只按空载 15MB 算。
   池太小会让两个 150s 的诊断请求堵死 API；内存紧张时下调到 4，代价是并发慢请求的排队。
+- **GC 现在有两个旋钮**（`docker-compose.yml` 里已显式给出，默认 `LUME_GC_CEILING=8M`、
+  `LUME_GC_REQUEST_BYTES=2M`）：前者是 GC 阈值翻倍的上限（lume 默认 16MB，本服务压到 8MB —— 单 worker
+  峰值本来就只有 20MB 量级，没必要让阈值长到 16MB 再一次性清）；后者是**请求边界回收**阈值：某个请求
+  攒下的分配超过它就当场 `gc_collect` + `malloc_trim`，不再等全局阈值慢慢翻倍。这条是为 prefork 准备的，
+  一个「按数据量分配」的 handler 不会再把每个 worker 的峰值顶起来。两个值都可设 0 关闭（ceiling=0 表示不设上限）。
+  同一组验证数据：同一份 `/metrics` 改动下，容器从 95~106MiB 稳定在 60MB 上下，静置 4 分钟只涨 1.7MB（Prometheus 抓取噪声）。
+- **`lume_*` 指标把 worker 内存暴露出来了**：`/metrics/cicdkit` 会带 `lume_rss_bytes`、
+  `lume_gc_pending_bytes`、`lume_gc_threshold_bytes`、`lume_gc_ceiling_bytes`、`lume_gc_request_bytes`、
+  `lume_gc_collections_total`、`lume_pid`，取自 lume 内建 `vm_stats()`。它们是**进程级随机采样**（prometheus
+  抓取落到哪个 worker 就是哪个），所以不要 sum 成"总内存"，用 `lume_pid` 分组看单个 worker 的趋势才对；
+  `lume_gc_pending_bytes` 是请求中途采到的值，会看到固定步长（本服务约 283KB/请求），据此能反推单请求分配量。
+  老二进制没有 `vm_stats`，这段会被 `try()` 跳过而不会 500。
 - **`/metrics` 走 SQL 聚合，不做全表 JSON 解析**：状态计数是 `GROUP BY status`，probe 结果是
   `GROUP BY json_extract(json,'$.probe.status')`，阶段耗时是 `json_each(json,'$.stages')` +
   `SUM(CASE WHEN d <= le)` 一次算完所有桶（累计口径，调用方不再累加）。`scripts/metrics_test.lume`
