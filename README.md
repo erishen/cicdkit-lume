@@ -791,6 +791,14 @@ make docker-down
   the global threshold. Both are 0-to-disable (ceiling 0 means unbounded). Same measurements as above:
   with the metrics fix plus these knobs the container fell from 95-106 MiB to ~60 MiB and grew only
   1.7 MB across four minutes of Prometheus-only scrapes.
+- **The pool has a second, elastic layer; `WORKER_MAX_REQUESTS` is the retirement safety net**:
+  `LUME_WORKERS=8` is the **resident** count, not the ceiling. When all 8 slots are busy and
+  connections are waiting, lume forks burst workers up to `WORKERS_MAX` (unset here, so the default
+  `2 x LUME_WORKERS = 16`; idle extras are reaped after 30 s). Budget memory for 16 workers, not 8.
+  The same compose block pins `WORKER_MAX_REQUESTS=2000`: a worker exits after serving 2000 requests
+  and the master swaps in a fresh COW child. Pool workers are long-lived, so memory they retain
+  (a big render, a fat cached mapping) can only be reclaimed by GC while the process lives; retiring
+  it hands the whole heap back to the kernel for the price of one fork.
 - **`lume_*` metrics expose worker memory**: `/metrics/cicdkit` carries `lume_rss_bytes`,
   `lume_gc_pending_bytes`, `lume_gc_threshold_bytes`, `lume_gc_ceiling_bytes`,
   `lume_gc_request_bytes`, `lume_gc_collections_total` and `lume_pid`, read from lume's `vm_stats()`

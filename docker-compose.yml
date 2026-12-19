@@ -74,6 +74,11 @@ services:
       # 慢路径 worker 池（每个是 fork 进程，常驻 ~15MB）。默认 8，池太小会让
       # 两个 150s 的诊断请求堵死 API；本机内存紧张时可下调到 4。
       LUME_WORKERS: ${LUME_WORKERS:-8}
+      # 池子还有一层弹性:8 个 slot 全被慢请求占住时才按需 fork, 总上限 WORKERS_MAX
+      # （未设 = 2 × LUME_WORKERS = 16, 闲置 30s 回收）, 所以内存上限要按 16 个 worker 估。
+      # WORKER_MAX_REQUESTS: 每个 worker 服务满 N 个请求就退出换代。池里的 worker 是长活的,
+      # 进程不退出, 堆就只能靠 GC 压;换代由 master 换一个全新 COW 子进程, 由内核回收。
+      WORKER_MAX_REQUESTS: ${WORKER_MAX_REQUESTS:-2000}
       # GC 调参（每个 worker 有独立堆, 见 README「慢路径 worker 池」）:
       #   LUME_GC_CEILING        threshold 翻倍的上限; 8 个 worker × 8M 待回收 + 活堆
       #                          仍在百 MB 量级, 不设这个上限会按 16M/worker 翻倍
