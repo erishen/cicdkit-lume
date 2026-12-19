@@ -799,19 +799,13 @@ make docker-down
   and the master swaps in a fresh COW child. Pool workers are long-lived, so memory they retain
   (a big render, a fat cached mapping) can only be reclaimed by GC while the process lives; retiring
   it hands the whole heap back to the kernel for the price of one fork.
-- **`lume_*` metrics expose worker memory**: `/metrics/cicdkit` carries `lume_rss_bytes`,
-  `lume_gc_pending_bytes`, `lume_gc_threshold_bytes`, `lume_gc_ceiling_bytes`,
+- **Worker memory metrics are not emitted yet**: `/metrics/cicdkit` was meant to carry
+  `lume_rss_bytes`, `lume_gc_pending_bytes`, `lume_gc_threshold_bytes`, `lume_gc_ceiling_bytes`,
   `lume_gc_request_bytes`, `lume_gc_collections_total` and `lume_pid`, read from lume's `vm_stats()`
-  builtin. They are **per-process samples from whichever worker served the scrape** — do not sum them
-  into "total memory"; every series carries a `pid` label, so `max by (pid) (lume_rss_bytes)` finds the
-  fattest worker and `count by (pid)` counts the live ones. Do not try to join on the `lume_pid` value
-  itself: it only marks which process answered. Note the limit that follows from prefork: **one TCP
-  connection is served by one worker for its whole life**, and Prometheus reuses connections, so a
-  scrape target can report the same pid for minutes (`count by (pid)` showing 1-2 series is normal,
-  not "the other workers are silent"). curl the endpoint by hand to rotate pids (each new connection
-  lands on another worker). `lume_gc_pending_bytes` is sampled
-  mid-request and walks in fixed steps (~283 KB per request here), which is how you back out the
-  per-request allocation. An older binary without `vm_stats` makes the block silent instead of 500.
+  builtin. **lume-core never implemented that builtin** (absent from both git history and SPEC), and
+  an unknown name is a *parse-time* error in lume — `try()` cannot catch it, so referencing it fails
+  `--check` outright. Removed from `src/metrics.lume`; restore once lume-core ships `vm_stats`.
+  Until then use `agenthttpd_workers_total` and container-level metrics for worker memory.
 - **`/metrics` aggregates in SQL instead of parsing whole tables**: status counts are `GROUP BY status`,
   probe outcomes `GROUP BY json_extract(json,'$.probe.status')`, and stage durations use
   `json_each(json,'$.stages')` plus `SUM(CASE WHEN d <= le)` to compute every bucket in one pass
