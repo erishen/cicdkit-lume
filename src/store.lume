@@ -450,6 +450,71 @@ export func count_archive() {
   return int(get(rows[0], "n", 0));
 }
 
+// ---------- 聚合读取（指标用） ----------
+// 指标端点要「按 status 计数 + 各阶段耗时分桶」。旧实现把 runs / deployments
+// 全表分页取回、逐条 parse_json 再在脚本里累加，一次抓取读 ~2.4MB JSON、分配
+// ~5MB 堆；Prometheus 15s 抓一次、worker 又是 LUME_WORKERS 个（每个 worker 有
+// 独立 GC 堆，阈值按 16MB 计），稳态 RSS 被抬到 1.4GB+（2026-12-19 实测，容器
+// 上限 2g）。下面几个函数把同样口径压到 SQL 侧，每次抓取只回几行。
+// 所有查询都带 json_valid(json) 过滤：旧实现遇到解析不了的 json 会静默跳过，
+// 这里保持同一语义（且避免 json_extract 在坏行上直接报错）。
+
+export func run_status_counts() {
+  let rows = sql_query(db(),
+    "SELECT status, COUNT(*) AS n FROM runs WHERE json_valid(json) = 1 GROUP BY status", []);
+  let m = {};
+  for (r in rows) {
+    let k = str(get(r, "status", ""));
+    if (len(k) > 0) { put(m, k, int(get(m, k, 0)) + int(get(r, "n", 0))); }
+  }
+  return m;
+}
+
+export func deployment_count() {
+  return count_of("SELECT COUNT(*) AS n FROM deployments WHERE json_valid(json) = 1", []);
+}
+
+// probe 状态缺省（键不存在或空串）按 skip 计，与旧实现一致；其它未知取值由
+// 调用方按白名单过滤，避免把用户可写的字段带成标签。
+export func probe_status_counts() {
+  let rows = sql_query(db(),
+    "SELECT COALESCE(NULLIF(json_extract(json, '$.probe.status'), ''), 'skip') AS s, COUNT(*) AS n" +
+    " FROM deployments WHERE json_valid(json) = 1 GROUP BY s", []);
+  let m = {};
+  for (r in rows) { put(m, str(get(r, "s", "skip")), int(get(r, "n", 0))); }
+  return m;
+}
+
+// 阶段耗时分桶：一次聚合返回「每桶累计计数（<= 上界，即 Prometheus bucket
+// 语义）+ 总和 + 样本数」，调用方直接格式化，不要再累加。
+// bounds 是升序秒数上界（与 metrics.lume 的 BUCKETS 同源，单一出处）。
+export func stage_histogram(name, bounds) {
+  let cols = "";
+  let i = 0;
+  while (i < len(bounds)) {
+    cols = cols + "SUM(CASE WHEN d <= " + str(int(get(bounds, i, 0))) + " THEN 1 ELSE 0 END) AS b" + str(i) + ", ";
+    i = i + 1;
+  }
+  // 只取 json 合法的运行；stage 必须两个时间戳都在且 ended >= started。
+  let inner = "SELECT CAST(json_extract(e.value, '$.ended_ts') AS INTEGER) - CAST(json_extract(e.value, '$.started_ts') AS INTEGER) AS d" +
+    " FROM (SELECT json FROM runs WHERE json_valid(json) = 1) r, json_each(r.json, '$.stages') e" +
+    " WHERE json_extract(e.value, '$.name') = ?" +
+    " AND CAST(json_extract(e.value, '$.started_ts') AS INTEGER) > 0" +
+    " AND CAST(json_extract(e.value, '$.ended_ts') AS INTEGER) >= CAST(json_extract(e.value, '$.started_ts') AS INTEGER)";
+  let rows = sql_query(db(), "SELECT " + cols + "SUM(d) AS total, COUNT(*) AS n FROM (" + inner + ")", [str(name)]);
+  if (len(rows) == 0) {
+    let z = [];
+    let k = 0;
+    while (k < len(bounds)) { push(z, 0); k = k + 1; }
+    return { counts: z, total: 0, n: 0 };
+  }
+  let row = rows[0];
+  let counts = [];
+  let j = 0;
+  while (j < len(bounds)) { push(counts, int(get(row, "b" + str(j), 0))); j = j + 1; }
+  return { counts: counts, total: int(get(row, "total", 0)), n: int(get(row, "n", 0)) };
+}
+
 export func list_archive(limit) {
   let rows = sql_query(db(),
     "SELECT id, project_id, json, archived_ts, log_archived, log_bytes FROM runs_archive ORDER BY archived_ts DESC, id DESC LIMIT " + str(int(limit)), []);

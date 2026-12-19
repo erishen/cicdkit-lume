@@ -7,6 +7,10 @@
 // 与上游的唯一差异是耗时直方图的数据来源：上游用 Go 的 time.Time 减出秒数，
 // Lume 没有日期解析内建，所以由 runner 在每一步记录 started_ts / ended_ts
 //（unix 整秒，见 runner/main.go 的 StepState），控制面这里直接相减。
+//
+// 数据来源是 SQL 聚合（store.lume「聚合读取（指标用）」），不是全表 JSON 解析：
+// 后者每次抓取要 materialize 2.4MB JSON / 分配 5MB 堆，Prometheus 15s 一抓、
+// worker 24 个，稳态 RSS 直接顶到容器内存上限。
 
 import "store.lume" as store;
 import "exec.lume" as exec;
@@ -19,10 +23,6 @@ let BUCKETS = [10, 30, 60, 120, 300, 600, 1800, 3600];
 let STATUSES = ["queued", "running", "success", "failed", "canceled", "interrupted"];
 let PROBE_RESULTS = ["ok", "fail", "err", "skip"];
 
-func bump(m, k) {
-  put(m, k, int(get(m, k, 0)) + 1);
-}
-
 func max_jobs() {
   let v = env("RUNNER_MAX_JOBS");
   let n = int(v);
@@ -30,110 +30,31 @@ func max_jobs() {
   return n;
 }
 
-// 直方图：cum 是每个桶的累计计数，sum 是所有样本之和，count 是样本数。
-func histogram(name, help, samples) {
+// 直方图：agg 来自 store.stage_histogram，counts 已经是「<= 上界」的累计计数
+// （与 Prometheus bucket 语义一致，SQL 侧 SUM(CASE WHEN d <= le) 直接就是它），
+// total 是样本秒数之和，n 是样本数。这里只做格式化，不再累加 —— 累加一次就
+// 是双重累计（2026-12-19 由 metrics_test 抓到）。
+func histogram(name, help, agg) {
+  let n = int(get(agg, "n", 0));
+  let counts = get(agg, "counts", []);
   let b = "";
   b = b + "# HELP " + name + " " + help + "\n";
   b = b + "# TYPE " + name + " histogram\n";
-  let total = 0;
-  let i = 0;
-  while (i < len(samples)) {
-    total = total + int(get(samples, i, 0));
-    i = i + 1;
-  }
   let j = 0;
   while (j < len(BUCKETS)) {
-    let le = int(get(BUCKETS, j, 0));
-    let cum = 0;
-    let k = 0;
-    while (k < len(samples)) {
-      if (int(get(samples, k, 0)) <= le) { cum = cum + 1; }
-      k = k + 1;
-    }
-    b = b + name + "_bucket{le=\"" + str(le) + "\"} " + str(cum) + "\n";
+    b = b + name + "_bucket{le=\"" + str(int(get(BUCKETS, j, 0))) + "\"} " + str(int(get(counts, j, 0))) + "\n";
     j = j + 1;
   }
-  b = b + name + "_bucket{le=\"+Inf\"} " + str(len(samples)) + "\n";
-  b = b + name + "_sum " + str(total) + "\n";
-  b = b + name + "_count " + str(len(samples)) + "\n";
+  b = b + name + "_bucket{le=\"+Inf\"} " + str(n) + "\n";
+  b = b + name + "_sum " + str(int(get(agg, "total", 0))) + "\n";
+  b = b + name + "_count " + str(n) + "\n";
   return b;
 }
 
-// stage_seconds 收集所有保留运行里、名为 name 且已完成（两个时间戳都在）的
-// stage 耗时（秒）。失败但仍跑完的 stage 也算，0 时间戳的跳过。
-func stage_seconds(runs, name) {
-  let out = [];
-  let i = 0;
-  while (i < len(runs)) {
-    let st = get(runs[i], "stages", null);
-    if (st != null) {
-      let j = 0;
-      while (j < len(st)) {
-        let sg = get(st, j, {});
-        if (str(get(sg, "name", "")) == name) {
-          let a = int(get(sg, "started_ts", 0));
-          let z = int(get(sg, "ended_ts", 0));
-          if (a > 0 and z >= a) { push(out, z - a); }
-        }
-        j = j + 1;
-      }
-    }
-    i = i + 1;
-  }
-  return out;
-}
-
 export func text() {
-  let counts = {};
-  let i = 0;
-  while (i < len(STATUSES)) {
-    put(counts, str(get(STATUSES, i, "")), 0);
-    i = i + 1;
-  }
-
-  // 分页取全量：sql_query 单次上限 200 行，之前 255 条运行只统计到 200 条，
-  // active_runs 因此和 overview/运行列表对不上。
-  let runs = [];
-  let page = 200;
-  let offset = 0;
-  let rows = store.run_rows(page, offset);
-  while (len(rows) > 0) {
-    let ri = 0;
-    while (ri < len(rows)) {
-      let r = store.parse_json(get(rows[ri], "json", ""), null);
-      if (r != null) {
-        push(runs, r);
-        let sname = str(get(r, "status", ""));
-        if (get(counts, sname, null) != null) { bump(counts, sname); }
-      }
-      ri = ri + 1;
-    }
-    if (len(rows) < page) { rows = []; } else { offset = offset + page; rows = store.run_rows(page, offset); }
-  }
-
-  let probe = {};
-  let pi = 0;
-  while (pi < len(PROBE_RESULTS)) {
-    put(probe, str(get(PROBE_RESULTS, pi, "")), 0);
-    pi = pi + 1;
-  }
-  let deploys = 0;
-  offset = 0;
-  let drows = store.deployment_rows(page, offset);
-  while (len(drows) > 0) {
-    let j = 0;
-    while (j < len(drows)) {
-      let d = store.parse_json(get(drows[j], "json", ""), null);
-      if (d != null) {
-        deploys = deploys + 1;
-        let ps = str(get(get(d, "probe", {}), "status", "skip"));
-        if (len(ps) == 0) { ps = "skip"; }
-        if (get(probe, ps, null) != null) { bump(probe, ps); }
-      }
-      j = j + 1;
-    }
-    if (len(drows) < page) { drows = []; } else { offset = offset + page; drows = store.deployment_rows(page, offset); }
-  }
+  // 全部口径走 SQL 聚合（见 store.lume「聚合读取（指标用）」）：每次抓取只回
+  // 几行，不再把 runs/deployments 全表解析成 JSON —— 那正是内存被抬高的原因。
+  let counts = store.run_status_counts();
 
   let active = int(get(counts, "queued", 0)) + int(get(counts, "running", 0));
   let queued = int(get(counts, "queued", 0));
@@ -158,7 +79,7 @@ export func text() {
 
   b = b + "# HELP cicdkit_runs_total Retained runs by terminal/transient status.\n";
   b = b + "# TYPE cicdkit_runs_total gauge\n";
-  i = 0;
+  let i = 0;
   while (i < len(STATUSES)) {
     let sname = str(get(STATUSES, i, ""));
     b = b + "cicdkit_runs_total{status=\"" + sname + "\"} " + str(int(get(counts, sname, 0))) + "\n";
@@ -167,8 +88,9 @@ export func text() {
 
   b = b + "# HELP cicdkit_deploys_total Retained deployment records.\n";
   b = b + "# TYPE cicdkit_deploys_total gauge\n";
-  b = b + "cicdkit_deploys_total " + str(deploys) + "\n";
+  b = b + "cicdkit_deploys_total " + str(store.deployment_count()) + "\n";
 
+  let probe = store.probe_status_counts();
   b = b + "# HELP cicdkit_probe_total Post-deploy service probe outcomes (retained deployments).\n";
   b = b + "# TYPE cicdkit_probe_total gauge\n";
   i = 0;
@@ -178,8 +100,8 @@ export func text() {
     i = i + 1;
   }
 
-  b = b + histogram("cicdkit_build_seconds", "Duration of build stages in seconds.", stage_seconds(runs, "build"));
-  b = b + histogram("cicdkit_deploy_seconds", "Duration of deploy stages in seconds.", stage_seconds(runs, "deploy"));
+  b = b + histogram("cicdkit_build_seconds", "Duration of build stages in seconds.", store.stage_histogram("build", BUCKETS));
+  b = b + histogram("cicdkit_deploy_seconds", "Duration of deploy stages in seconds.", store.stage_histogram("deploy", BUCKETS));
 
   return { type: "text/plain", body: b };
 }
