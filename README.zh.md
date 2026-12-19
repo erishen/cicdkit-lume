@@ -649,6 +649,12 @@ make docker-down
   攒下的分配超过它就当场 `gc_collect` + `malloc_trim`，不再等全局阈值慢慢翻倍。这条是为 prefork 准备的，
   一个「按数据量分配」的 handler 不会再把每个 worker 的峰值顶起来。两个值都可设 0 关闭（ceiling=0 表示不设上限）。
   同一组验证数据：同一份 `/metrics` 改动下，容器从 95~106MiB 稳定在 60MB 上下，静置 4 分钟只涨 1.7MB（Prometheus 抓取噪声）。
+- **worker 池还有一层弹性，`WORKER_MAX_REQUESTS` 是最后一道换代保险**：`LUME_WORKERS=8` 是**常驻**数，
+  不是上限——8 个 slot 全被慢请求占住、还有连接在等时，lume 会按需 fork 弹性 worker，总上限是
+  `WORKERS_MAX`（本 compose 未设它 → 默认 `2 × LUME_WORKERS = 16`，闲置 30s 自动回收）。所以内存上限
+  要按 16 个 worker 估，不是 8。同一段 compose 里显式给了 `WORKER_MAX_REQUESTS=2000`：每个 worker 服务满
+  2000 个请求就退出，由 master 换一个全新 COW 子进程接管——池里的 worker 是长活的，进程不退出，堆就只能
+  靠 GC 压；换代让内核回收整块内存，代价只有一次 fork。
 - **`lume_*` 指标把 worker 内存暴露出来了**：`/metrics/cicdkit` 会带 `lume_rss_bytes`、
   `lume_gc_pending_bytes`、`lume_gc_threshold_bytes`、`lume_gc_ceiling_bytes`、`lume_gc_request_bytes`、
   `lume_gc_collections_total`、`lume_pid`，取自 lume 内建 `vm_stats()`。它们是**进程级随机采样**（prometheus
