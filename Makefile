@@ -23,9 +23,10 @@ PORT  ?= 8096
 WORK  ?= $(HOME)/Workspace
 DATA  ?= ./.data
 RUNNER_PORT ?= 8899
-# 迁移过来的历史凭据目录（kubeconfig、ssh key）。项目配置里存的是它的宿主
-# 绝对路径，容器必须按同一路径挂进来才认。
-LEGACY ?= ../cicdkit/data-docker
+# 历史凭据目录（kubeconfig、ssh key）。原 ../cicdkit/data-docker 随 cicdkit
+# 于 2026-12-26 归档出仓，凭据已复制到本仓 .data/legacy（gitignore），
+# 且 cicdkit-lume/.env 的 K3S_TUNNEL_SSH_KEY=/legacy/ssh_tencent_key 按同一挂载点读取。
+LEGACY ?= ./.data/legacy
 
 .PHONY: vendor check ui typecheck node_modules runner runner-build run dev stop smoke a2a-demo test plan preflight remap remap-apply sanitize sanitize-apply migrate-args migrate-args-apply secret docker docker-logs docker-down clean
 
