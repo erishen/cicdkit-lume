@@ -31,7 +31,8 @@ LEGACY ?= ./.data/legacy
 .PHONY: vendor check ui typecheck node_modules runner runner-build run dev stop smoke a2a-demo test plan preflight remap remap-apply sanitize sanitize-apply migrate-args migrate-args-apply secret docker docker-logs docker-down clean
 
 vendor:
-	@bash scripts/vendor_lume.sh
+	@bash scripts/vendor_lume.sh --check >/dev/null 2>&1 \
+		|| bash scripts/vendor_lume.sh
 
 check: vendor
 	@for f in cicdkit_lume.lume src/*.lume scripts/*.lume; do $(LUME) --check $$f || exit 1; done
