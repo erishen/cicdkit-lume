@@ -29,8 +29,38 @@ FROM ${RUNTIME_IMAGE}
 # git: 少数构建脚本会用；ca-certificates: 私有仓库 HTTPS。
 # make/python3: 项目用 build.pre_steps 把自检做成硬门禁（lume-blog 的
 # `make pre-publish`：隐私扫描 + llms.txt 漂移 + 线上巡检），这些脚本全是 Python。
-RUN apk add --no-cache docker-cli docker-cli-buildx kubectl helm openssh-client git ca-certificates make python3 \
+# curl: 下面装 lume 时要下载 release 安装脚本。
+RUN apk add --no-cache docker-cli docker-cli-buildx kubectl helm openssh-client git ca-certificates make python3 curl \
  && mkdir -p /logs
+
+# lume 解释器(Linux 静态版)。
+#
+# 2027-01-02:项目门禁(build.pre_steps → make pre-publish)里有些单测是用
+# Lume 脚本写的(如 lume-blog 的 `make heading-ids-test` → lume scripts/
+# test-heading-ids.lume),而 runner 容器此前只有 make/python3、没有 lume,
+# 门禁跑到那一步就报 "lume: not found"。
+#
+# 此前这些目标在宿主跑(用 ../lume/bin/lume),但 CI 门禁是在**这个 Linux 容器**
+# 里执行的,宿主挂载进来的 ../lume/bin/lume 是 macOS Mach-O 二进制,在容器里
+# 执行报 "Cannot run macOS (Mach-O) executable in Docker: Exec format error"。
+# 故 runner 必须自带一份 Linux 版 lume,项目侧按平台选解释器即可
+# (lume-blog/Makefile:macOS 用 ../lume/bin/lume,Linux 用 PATH 上的 lume)。
+#
+# 版本与 lume-blog/Dockerfile 的 LUME_RELEASE_VERSION 对齐:v0.16.1 之前没有
+# url_encode 内建(应用代码在用),钉更低版本会 undefined variable 崩。
+ARG LUME_RELEASE_VERSION=v0.16.5
+RUN set -eux; \
+    curl -sSfL --retry 3 --retry-delay 2 --retry-connrefused \
+      -o /tmp/lume-install.sh \
+      "https://raw.githubusercontent.com/erishen/lume/${LUME_RELEASE_VERSION}/install.sh"; \
+    LUME_VERSION=${LUME_RELEASE_VERSION} LUME_STATIC=1 LUME_PREFIX=/usr/local \
+      sh /tmp/lume-install.sh; \
+    rm -f /tmp/lume-install.sh; \
+    if [ ! -x /usr/local/bin/lume ]; then \
+      echo "lume 安装失败: ${LUME_RELEASE_VERSION} 的 install.sh 未装上 /usr/local/bin/lume" >&2; \
+      exit 1; \
+    fi; \
+    lume --version
 
 COPY --from=build /out/runner /usr/local/bin/cicd-runner
 
